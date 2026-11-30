@@ -133,6 +133,8 @@
   let ball = null;
   let moveLeft = false, moveRight = false;
   let jumpQueued = false;
+  let jumpHeld = false;
+  let jumpsUsed = 0;
   const BALL_SPEED = 360;
   const PLAYER_SPEED = 245;
   const GRAVITY = 1450;
@@ -214,7 +216,7 @@
   }
   bindPress('moveLeft',()=>moveLeft=true,()=>moveLeft=false);
   bindPress('moveRight',()=>moveRight=true,()=>moveRight=false);
-  bindPress('jump',()=>jumpQueued=true,()=>{});
+  bindPress('jump',()=>{jumpHeld=true;jumpQueued=true;},()=>{jumpHeld=false;});
   Object.entries(directions).forEach(([id,dir]) => {
     bindPress(id,()=>setBallDirection(dir));
   });
@@ -229,8 +231,10 @@
   function reset() {
     player.x=150; player.y=world.floorY-player.h; player.vx=0; player.vy=0;
     player.health=MAX_HEALTH; player.invuln=0; player.lastDamage=-Infinity; player.grounded=true;
-    moveLeft=false; moveRight=false; jumpQueued=false;
-    ball=null; cameraX=0; overlay.classList.remove('show'); updateHealth(); updateStatus();
+    moveLeft=false; moveRight=false; jumpQueued=false; jumpHeld=false; jumpsUsed=0;
+    ball=null; cameraX=0;
+    looseBlocks.forEach((block,i)=>{block.x=initialLooseBlocks[i].x;block.y=initialLooseBlocks[i].y;block.vx=0;block.vy=0;});
+    overlay.classList.remove('show'); updateHealth(); updateStatus();
   }
   document.getElementById('restart').addEventListener('click',reset);
   function updateHealth(){
@@ -260,10 +264,30 @@
     // platform surface can never avoid the matching damage hitbox.
     return dx*dx+dy*dy <= radius*radius+0.01;
   }
-  // Rectangles in this list are anchored level geometry (walls, blocks, etc.).
-  // The current prototype only has the floor, but the collision response is
-  // already prepared to respect any anchored rectangles added to a level.
-  const anchoredSolids = [];
+  // Test-map geometry. Anchored objects cannot be moved; loose blocks can.
+  const anchoredSolids = [
+    {x:820,y:350,w:64,h:80,type:'anchored block'},
+    {x:930,y:220,w:38,h:210,type:'wall'}
+  ];
+  const slope = {x:650,y:360,w:150,h:70};
+  const spikeTrap = {x:350,y:world.floorY-30,w:58,h:30};
+  const looseBlocks = [
+    {x:485,y:world.floorY-34,w:34,h:34,vx:0,vy:0},
+    {x:526,y:world.floorY-34,w:34,h:34,vx:0,vy:0},
+    {x:567,y:world.floorY-34,w:34,h:34,vx:0,vy:0},
+    {x:608,y:world.floorY-34,w:34,h:34,vx:0,vy:0}
+  ];
+  const initialLooseBlocks = looseBlocks.map(({x,y})=>({x,y}));
+  function groundYAt(x) {
+    if(x>=slope.x && x<=slope.x+slope.w){
+      const t=(x-slope.x)/slope.w;
+      return slope.y+slope.h*(1-t);
+    }
+    return world.floorY;
+  }
+  function rectsOverlap(a,b){
+    return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+  }
   function circlePlayerContact(x,y) {
     const nearestX=clamp(x,player.x,player.x+player.w);
     const nearestY=clamp(y,player.y,player.y+player.h);
@@ -290,10 +314,15 @@
     return {nx,ny,penetration};
   }
   function playerCanOccupyAt(x,y) {
-    if(y+player.h>world.floorY+0.001) return false;
+    const supportY=groundYAt(x+player.w/2);
+    if(y+player.h>supportY+0.001) return false;
     for(const solid of anchoredSolids){
       if(x<solid.x+solid.w && x+player.w>solid.x &&
          y<solid.y+solid.h && y+player.h>solid.y) return false;
+    }
+    for(const block of looseBlocks){
+      if(x<block.x+block.w && x+player.w>block.x &&
+         y<block.y+block.h && y+player.h>block.y) return false;
     }
     return true;
   }
@@ -323,7 +352,13 @@
     const sx=dx/steps, sy=dy/steps;
     for(let i=0;i<steps;i++){
       if(Math.abs(sx)>0.0001){
-        if(playerCanOccupyAt(player.x+sx,player.y)) player.x+=sx;
+        const nextX=player.x+sx;
+        const nextGround=groundYAt(nextX+player.w/2);
+        const currentGround=groundYAt(player.x+player.w/2);
+        const steppingUp=player.y+player.h>=currentGround-2 && nextGround<currentGround;
+        if(steppingUp && currentGround-nextGround<=12 && playerCanOccupyAt(nextX,nextGround-player.h)){
+          player.x=nextX; player.y=nextGround-player.h; player.vy=0; player.grounded=true;
+        } else if(playerCanOccupyAt(nextX,player.y)) player.x=nextX;
         else player.vx=0;
       }
       if(Math.abs(sy)>0.0001){
@@ -359,9 +394,11 @@
     player.vx=dir*PLAYER_SPEED;
 
     let jumpedThisFrame=false;
-    if(jumpQueued && player.grounded){
+    const canJump = jumpsUsed < 2 && (jumpQueued || (jumpHeld && player.grounded));
+    if(canJump){
       player.vy=-JUMP_SPEED;
       player.grounded=false;
+      jumpsUsed++;
       jumpedThisFrame=true;
       if(ball) ball.rider=false;
     }
@@ -372,8 +409,9 @@
       playerDeltaY=player.vy*dt;
     }
     movePlayerThroughWorld(player.vx*dt,playerDeltaY);
-    if(player.y+player.h>=world.floorY){
-      player.y=world.floorY-player.h; player.vy=0; player.grounded=true;
+    const playerGroundY=groundYAt(player.x+player.w/2);
+    if(player.y+player.h>=playerGroundY){
+      player.y=playerGroundY-player.h; player.vy=0; player.grounded=true; jumpsUsed=0;
     } else player.grounded=false;
 
     if(ball){
@@ -386,9 +424,24 @@
       }
       ball.x+=ball.vx*dt;
       ball.y+=ball.vy*dt;
-      if(ball.y+ball.r>=world.floorY){
-        ball.y=world.floorY-ball.r;
+      const ballGroundY=groundYAt(ball.x);
+      if(ball.y+ball.r>=ballGroundY){
+        ball.y=ballGroundY-ball.r;
         ball.vy=-Math.abs(ball.vy);
+      }
+      for(const solid of anchoredSolids){
+        const nearestX=clamp(ball.x,solid.x,solid.x+solid.w);
+        const nearestY=clamp(ball.y,solid.y,solid.y+solid.h);
+        const dx=ball.x-nearestX, dy=ball.y-nearestY;
+        if(dx*dx+dy*dy<ball.r*ball.r){
+          if(Math.abs(dx)>Math.abs(dy)){
+            ball.x=nearestX+Math.sign(dx||-ball.vx)*ball.r;
+            ball.vx=-ball.vx;
+          } else {
+            ball.y=nearestY+Math.sign(dy||-ball.vy)*ball.r;
+            ball.vy=-ball.vy;
+          }
+        }
       }
       const touchedPlayerAtImpact=circleTouchesPlayer(ball.x,ball.y,ball.r);
 
@@ -447,9 +500,30 @@
         }
       }
 
+      // The ball can shove loose blocks; anchored geometry remains immovable.
+      for(const block of looseBlocks){
+        block.vy=Math.min(900,block.vy+GRAVITY*dt);
+        block.y+=block.vy*dt;
+        const blockGround=groundYAt(block.x+block.w/2);
+        if(block.y+block.h>blockGround){block.y=blockGround-block.h;block.vy=0;}
+        const closestX=clamp(ball.x,block.x,block.x+block.w);
+        const closestY=clamp(ball.y,block.y,block.y+block.h);
+        const bx=ball.x-closestX, by=ball.y-closestY;
+        if(bx*bx+by*by<ball.r*ball.r){
+          const pushX=Math.sign(ball.vx)*Math.max(2,Math.abs(ball.vx)*dt+2);
+          const next={x:block.x+pushX,y:block.y,w:block.w,h:block.h};
+          const blocked=anchoredSolids.some(s=>rectsOverlap(next,s)) ||
+            looseBlocks.some(other=>other!==block && rectsOverlap(next,other));
+          if(!blocked && next.x>=0){block.x=next.x;}
+          else {ball.vx=-ball.vx;ball.x+=Math.sign(ball.vx)*3;}
+        }
+      }
+
       // Matching circle/rectangle contact is also the damage test.
       if(touchedPlayerAtImpact || circleTouchesPlayer(ball.x,ball.y,ball.r)) damagePlayer(now);
     }
+    // The spike trap uses the same damage cooldown and health system as the ball.
+    if(rectsOverlap(player,spikeTrap)) damagePlayer(now);
     player.invuln=Math.max(0,.75-(now-player.lastDamage));
     // Camera follows the player continuously. The ball never becomes the camera target.
     cameraX=Math.max(0,player.x-W*.36);
@@ -477,6 +551,27 @@
     // Infinite-looking single platform.
     ctx.fillStyle='#171717';ctx.fillRect(-100000,world.floorY,200000,200);
     ctx.fillStyle='#f0f0f0';ctx.fillRect(-100000,world.floorY,200000,2);
+    // Slope: a solid ramp rising from left to right.
+    ctx.fillStyle='#242424';
+    ctx.beginPath();ctx.moveTo(slope.x,slope.y+slope.h);ctx.lineTo(slope.x+slope.w,slope.y);ctx.lineTo(slope.x+slope.w,slope.y+slope.h);ctx.closePath();ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,.8)';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(slope.x,slope.y+slope.h);ctx.lineTo(slope.x+slope.w,slope.y);ctx.stroke();
+    // Spike trap, outlined for visibility.
+    ctx.fillStyle='#fff';ctx.strokeStyle='#fff';ctx.lineWidth=1.5;
+    const spikeCount=4, spikeWidth=spikeTrap.w/spikeCount;
+    for(let i=0;i<spikeCount;i++){
+      const sx=spikeTrap.x+i*spikeWidth;
+      ctx.beginPath();ctx.moveTo(sx,world.floorY);ctx.lineTo(sx+spikeWidth/2,spikeTrap.y);ctx.lineTo(sx+spikeWidth,world.floorY);ctx.closePath();ctx.fill();
+    }
+    // Anchored block and wall.
+    ctx.fillStyle='#333';ctx.fillRect(anchoredSolids[0].x,anchoredSolids[0].y,anchoredSolids[0].w,anchoredSolids[0].h);
+    ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.strokeRect(anchoredSolids[0].x,anchoredSolids[0].y,anchoredSolids[0].w,anchoredSolids[0].h);
+    ctx.fillStyle='#202020';ctx.fillRect(anchoredSolids[1].x,anchoredSolids[1].y,anchoredSolids[1].w,anchoredSolids[1].h);
+    ctx.strokeStyle='rgba(255,255,255,.8)';ctx.strokeRect(anchoredSolids[1].x,anchoredSolids[1].y,anchoredSolids[1].w,anchoredSolids[1].h);
+    // Four loose blocks.
+    for(const block of looseBlocks){
+      ctx.fillStyle='#bdbdbd';ctx.fillRect(block.x,block.y,block.w,block.h);
+      ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.strokeRect(block.x+.75,block.y+.75,block.w-1.5,block.h-1.5);
+    }
     // Player avatar: plain white cube.
     const flashing=player.invuln>0 && Math.floor(performance.now()/70)%2===0;
     if(!flashing){ctx.fillStyle='#fff';ctx.fillRect(player.x,player.y,player.w,player.h);}
@@ -500,7 +595,7 @@
     if(['arrowleft','arrowright','arrowup','arrowdown',' '].includes(key) || ballKeys[key]) e.preventDefault();
     if(key==='arrowleft') moveLeft=true;
     if(key==='arrowright') moveRight=true;
-    if((key===' ' || key==='arrowup') && !keys[key]) jumpQueued=true;
+    if((key===' ' || key==='arrowup') && !keys[key]) {jumpQueued=true;jumpHeld=true;}
     if(ballKeys[key] && !keys[key]) setBallDirection(directions[ballKeys[key]]);
     if(key==='r' && !keys.r){ball=null;updateStatus();}
     keys[key]=true;
@@ -509,10 +604,11 @@
     const key=e.key.toLowerCase();
     if(key==='arrowleft') moveLeft=false;
     if(key==='arrowright') moveRight=false;
+    if(key===' ' || key==='arrowup') jumpHeld=false;
     keys[key]=false;
   });
   window.addEventListener('blur',()=>{
-    moveLeft=false; moveRight=false;
+    moveLeft=false; moveRight=false; jumpHeld=false;
     Object.keys(keys).forEach(key=>keys[key]=false);
   });
   document.addEventListener('contextmenu',e=>e.preventDefault());
