@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#050505">
+<title>Ballbound — Prototype</title>
+<style>
+  :root { color-scheme: dark; --ui: rgba(255,255,255,.88); --line: rgba(255,255,255,.72); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; color:white; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; touch-action:none; }
+  #game { position:fixed; inset:0; width:100%; height:100%; display:block; background:#000; }
+  #hud { position:fixed; inset:0; pointer-events:none; }
+  #health { position:absolute; top: max(14px, env(safe-area-inset-top)); left:16px; display:flex; gap:6px; align-items:center; font-size:13px; letter-spacing:.08em; color:rgba(255,255,255,.75); }
+  .heart { width:11px; height:11px; border:1.5px solid white; transform:rotate(45deg); opacity:.95; }
+  .heart:after,.heart:before { content:""; position:absolute; width:11px; height:11px; border:1.5px solid white; border-radius:50%; background:#000; }
+  .heart:before { left:-6px; top:-1.5px; border-right:0; }
+  .heart:after { top:-6px; left:-1.5px; border-bottom:0; }
+  #status { position:absolute; top:max(14px, env(safe-area-inset-top)); right:16px; color:rgba(255,255,255,.52); font-size:11px; letter-spacing:.12em; text-transform:uppercase; text-align:right; }
+  #controls { position:fixed; inset:0; pointer-events:none; }
+  .cluster { position:absolute; bottom: max(20px, env(safe-area-inset-bottom)); display:grid; pointer-events:auto; touch-action:none; }
+  #move { left:max(18px, env(safe-area-inset-left)); grid-template-columns:repeat(2,58px); gap:9px; align-items:center; }
+  #ballpad { right:max(18px, env(safe-area-inset-right)); grid-template-columns:48px repeat(3,48px); grid-template-rows:repeat(3,48px); gap:5px; align-items:center; justify-items:center; }
+  .control {
+    width:58px; height:58px; border-radius:50%; border:1.5px solid var(--line);
+    background:rgba(12,12,12,.48); color:white; display:grid; place-items:center;
+    font-size:25px; font-weight:300; line-height:1; user-select:none; touch-action:none;
+    box-shadow:0 2px 18px rgba(0,0,0,.28); backdrop-filter:blur(5px);
+  }
+  .control.small { width:48px; height:48px; font-size:21px; }
+  .control.action { font-size:12px; letter-spacing:.04em; font-weight:600; }
+  .control.jump { width:48px; height:48px; font-size:21px; border-width:2px; background:rgba(255,255,255,.13); }
+  .control:active, .control.active { background:rgba(255,255,255,.25); border-color:#fff; transform:scale(.96); }
+  #recall { grid-column:1; grid-row:2; }
+  #bNW { grid-column:2; grid-row:1 } #bN { grid-column:3; grid-row:1 } #bNE { grid-column:4; grid-row:1 }
+  #bW { grid-column:2; grid-row:2 } #jump { grid-column:3; grid-row:2 } #bE { grid-column:4; grid-row:2 }
+  #bSW { grid-column:2; grid-row:3 } #bS { grid-column:3; grid-row:3 } #bSE { grid-column:4; grid-row:3 }
+  #moveLeft { grid-column:1; grid-row:1 } #moveRight { grid-column:2; grid-row:1 }
+  #hint { position:absolute; left:50%; bottom: max(24px, env(safe-area-inset-bottom)); transform:translateX(-50%); color:rgba(255,255,255,.32); font-size:10px; letter-spacing:.08em; text-align:center; white-space:nowrap; pointer-events:none; }
+  #overlay { position:fixed; inset:0; display:none; place-items:center; background:rgba(0,0,0,.72); z-index:5; }
+  #overlay.show { display:grid; }
+  #panel { border:1px solid rgba(255,255,255,.35); padding:24px 28px; background:#080808; text-align:center; min-width:230px; }
+  #panel h1 { font-size:22px; font-weight:500; margin:0 0 8px; }
+  #panel p { color:rgba(255,255,255,.6); font-size:13px; margin:0 0 18px; }
+  #restart { border:1px solid white; background:transparent; color:white; padding:10px 18px; border-radius:24px; font:inherit; }
+  @media (max-width:560px) {
+    #move { grid-template-columns:repeat(2,52px); gap:8px; bottom: max(24px, env(safe-area-inset-bottom)); }
+    .control { width:52px; height:52px; }
+    #ballpad { grid-template-columns:42px repeat(3,42px); grid-template-rows:repeat(3,42px); gap:5px; bottom:max(20px, env(safe-area-inset-bottom)); }
+    .control.small,.control.jump { width:42px; height:42px; font-size:19px; }
+    .control.action { font-size:10px; }
+    #hint { display:none; }
+  }
+  @media (max-width:370px) {
+    #move { left:10px; grid-template-columns:46px 46px; gap:5px; }
+    #ballpad { right:10px; grid-template-columns:36px repeat(3,36px); grid-template-rows:repeat(3,36px); gap:4px; }
+    .control { width:46px; height:46px; }
+    .control.small,.control.jump { width:36px; height:36px; font-size:16px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Platform game"></canvas>
+<div id="hud">
+  <div id="health"><span>HEALTH</span><span class="heart"></span><span class="heart"></span><span class="heart"></span></div>
+  <div id="status">BALL: READY</div>
+</div>
+<div id="controls">
+  <div id="move" class="cluster">
+    <button class="control" id="moveLeft" aria-label="Move left">←</button>
+    <button class="control" id="moveRight" aria-label="Move right">→</button>
+  </div>
+  <div id="ballpad" class="cluster">
+    <button class="control small action" id="recall" aria-label="Recall ball">↶</button>
+    <button class="control small" id="bNW" aria-label="Ball up left">↖</button>
+    <button class="control small" id="bN" aria-label="Ball up">↑</button>
+    <button class="control small" id="bNE" aria-label="Ball up right">↗</button>
+    <button class="control small" id="bW" aria-label="Ball left">←</button>
+    <button class="control jump" id="jump" aria-label="Jump">●</button>
+    <button class="control small" id="bE" aria-label="Ball right">→</button>
+    <button class="control small" id="bSW" aria-label="Ball down left">↙</button>
+    <button class="control small" id="bS" aria-label="Ball down">↓</button>
+    <button class="control small" id="bSE" aria-label="Ball down right">↘</button>
+  </div>
+  <div id="hint">LEFT / RIGHT: MOVE · CENTER: JUMP · ARROWS: THROW / STEER · ↶: RECALL</div>
+</div>
+<div id="overlay">
+  <div id="panel">
+    <h1>TRY AGAIN</h1>
+    <p>You ran out of health.</p>
+    <button id="restart">Restart</button>
+  </div>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const status = document.getElementById('status');
+  const hearts = [...document.querySelectorAll('.heart')];
+  const overlay = document.getElementById('overlay');
+  const W = 960, H = 540;
+  let dpr = 1, scale = 1, ox = 0, oy = 0;
+  let last = 0, cameraX = 0;
+  const world = { floorY: 430, platform: {x:-100000, y:430, w:200000, h:120} };
+  const player = { x:150, y:0, w:30, h:38, vx:0, vy:0, grounded:false, health:3, invuln:0, lastDamage:-Infinity };
+  let ball = null;
+  let moveLeft = false, moveRight = false;
+  let jumpQueued = false;
+  const BALL_SPEED = 360;
+  const PLAYER_SPEED = 245;
+  const GRAVITY = 1450;
+  const JUMP_SPEED = 520;
+  const directions = {
+    bNW:[-Math.SQRT1_2,-Math.SQRT1_2], bN:[0,-1], bNE:[Math.SQRT1_2,-Math.SQRT1_2],
+    bW:[-1,0], bE:[1,0], bSW:[-Math.SQRT1_2,Math.SQRT1_2], bS:[0,1], bSE:[Math.SQRT1_2,Math.SQRT1_2]
+  };
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(rect.width*dpr);
+    canvas.height = Math.round(rect.height*dpr);
+    scale = Math.min(rect.width/W, rect.height/H);
+    ox = (rect.width-W*scale)/2;
+    oy = (rect.height-H*scale)/2;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function bindHold(id, onDown, onUp) {
+    const el = document.getElementById(id);
+    const down = e => { e.preventDefault(); el.classList.add('active'); onDown(); };
+    const up = e => { e.preventDefault(); el.classList.remove('active'); onUp && onUp(); };
+    el.addEventListener('pointerdown', down);
+    ['pointerup','pointercancel','pointerleave'].forEach(type => el.addEventListener(type, up));
+  }
+  bindHold('moveLeft',()=>moveLeft=true,()=>moveLeft=false);
+  bindHold('moveRight',()=>moveRight=true,()=>moveRight=false);
+  bindHold('jump',()=>jumpQueued=true,()=>{});
+  Object.entries(directions).forEach(([id,dir]) => {
+    const el=document.getElementById(id);
+    el.addEventListener('pointerdown', e=>{
+      e.preventDefault(); el.classList.add('active');
+      if (!ball) ball={x:player.x+player.w/2+dir[0]*34,y:player.y+player.h/2+dir[1]*34,vx:dir[0]*BALL_SPEED,vy:dir[1]*BALL_SPEED,r:14};
+      else { ball.vx=dir[0]*BALL_SPEED; ball.vy=dir[1]*BALL_SPEED; }
+      updateStatus();
+    });
+    ['pointerup','pointercancel','pointerleave'].forEach(t=>el.addEventListener(t,()=>el.classList.remove('active')));
+  });
+  document.getElementById('recall').addEventListener('pointerdown',e=>{
+    e.preventDefault(); if(ball){ball=null;updateStatus();}
+  });
+  function updateStatus(){status.textContent=ball?'BALL: ACTIVE':'BALL: READY';}
+  function reset() {
+    player.x=150; player.y=world.floorY-player.h; player.vx=0; player.vy=0; player.health=3; player.invuln=0; player.lastDamage=-Infinity; player.grounded=true;
+    ball=null; cameraX=0; overlay.classList.remove('show'); updateHealth(); updateStatus();
+  }
+  document.getElementById('restart').addEventListener('click',reset);
+  function updateHealth(){hearts.forEach((h,i)=>h.style.opacity=i<player.health?'1':'.15');}
+  function damagePlayer(now) {
+    if(now-player.lastDamage < .75) return;
+    player.health--; player.lastDamage=now; player.invuln=.75; updateHealth();
+    if(player.health<=0) overlay.classList.add('show');
+  }
+  function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+  function update(dt,now) {
+    if(overlay.classList.contains('show')) return;
+    const dir=(moveRight?1:0)-(moveLeft?1:0);
+    player.vx=dir*PLAYER_SPEED;
+    player.x+=player.vx*dt;
+    let jumpedThisFrame=false;
+    if(jumpQueued && player.grounded){player.vy=-JUMP_SPEED;player.grounded=false;jumpedThisFrame=true;}
+    jumpQueued=false;
+    player.vy+=GRAVITY*dt;
+    player.y+=player.vy*dt;
+    if(player.y+player.h>=world.floorY){
+      player.y=world.floorY-player.h; player.vy=0; player.grounded=true;
+    } else player.grounded=false;
+
+    if(ball){
+      const oldX=ball.x, oldY=ball.y;
+      const oldPlayerBottom=player.y+player.h;
+      ball.x+=ball.vx*dt; ball.y+=ball.vy*dt;
+      // The floor is solid. The ball ricochets from it without losing speed.
+      if(ball.y+ball.r>=world.floorY){ball.y=world.floorY-ball.r;ball.vy=-Math.abs(ball.vy);}
+      // Treat the ball as a moving platform. A rider is carried by the ball's exact displacement.
+      if(ball.rider && !jumpedThisFrame){
+        player.x += ball.x-oldX;
+        player.y += ball.y-oldY;
+        player.vy = 0;
+        player.grounded = true;
+      } else {
+        ball.rider = false;
+        const ballTopNow=ball.y-ball.r;
+        const ballTopBefore=oldY-ball.r;
+        const overlapsX=player.x+player.w>ball.x-ball.r && player.x<ball.x+ball.r;
+        const playerBottom=player.y+player.h;
+        const sweptFromAbove=oldPlayerBottom<=ballTopBefore+6 && playerBottom>=ballTopNow-2;
+        const ballRisesIntoPlayer=ballTopBefore>=oldPlayerBottom-2 && ballTopNow<=playerBottom+2;
+        const alreadyOnTop=Math.abs(playerBottom-ballTopNow)<7 && player.y+player.h/2<ball.y;
+        if(overlapsX && player.y<ball.y && (sweptFromAbove || ballRisesIntoPlayer || alreadyOnTop)){
+          player.y=ballTopNow-player.h;
+          player.vy=0;
+          player.grounded=true;
+          ball.rider=true;
+        }
+      }
+      // Any physical contact with the ball damages the player, subject to 0.75s invulnerability.
+      const closestX=clamp(ball.x,player.x,player.x+player.w);
+      const closestY=clamp(ball.y,player.y,player.y+player.h);
+      const dx=ball.x-closestX, dy=ball.y-closestY;
+      if(dx*dx+dy*dy<=ball.r*ball.r && now-player.lastDamage>=.75) damagePlayer(now);
+    }
+    player.invuln=Math.max(0,.75-(now-player.lastDamage));
+    cameraX=clamp(player.x-W*.36,0,Math.max(0,player.x-W*.36));
+  }
+  function draw() {
+    const rect=canvas.getBoundingClientRect();
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,rect.width,rect.height);
+    ctx.fillStyle='#000';ctx.fillRect(0,0,rect.width,rect.height);
+    ctx.save();
+    ctx.translate(ox,oy);ctx.scale(scale,scale);
+    ctx.save();ctx.translate(-cameraX,0);
+    // Infinite-looking single platform.
+    ctx.fillStyle='#171717';ctx.fillRect(-100000,world.floorY,200000,200);
+    ctx.fillStyle='#f0f0f0';ctx.fillRect(-100000,world.floorY,200000,2);
+    // Player avatar: plain white cube.
+    const flashing=player.invuln>0 && Math.floor(performance.now()/70)%2===0;
+    if(!flashing){ctx.fillStyle='#fff';ctx.fillRect(player.x,player.y,player.w,player.h);}
+    // Ball.
+    if(ball){ctx.beginPath();ctx.arc(ball.x,ball.y,ball.r,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();}
+    ctx.restore();ctx.restore();
+  }
+  function frame(t) {
+    const now=t/1000;
+    const dt=Math.min((t-last)/1000||0,1/30); last=t;
+    update(dt,now); draw(); requestAnimationFrame(frame);
+  }
+  // Keyboard is included as a temporary desktop testing fallback.
+  const keys={};
+  window.addEventListener('keydown',e=>{
+    if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+    if(e.key==='ArrowLeft'||e.key.toLowerCase()==='a') moveLeft=true;
+    if(e.key==='ArrowRight'||e.key.toLowerCase()==='d') moveRight=true;
+    if(e.key===' ' && !keys.space){jumpQueued=true;keys.space=true;}
+    const map={'ArrowUp':'bN','ArrowDown':'bS','ArrowLeft':'bW','ArrowRight':'bE'};
+    if(map[e.key] && !keys[e.key]) document.getElementById(map[e.key]).dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+    if(e.key.toLowerCase()==='r') {ball=null;updateStatus();}
+  });
+  window.addEventListener('keyup',e=>{
+    if(e.key==='ArrowLeft'||e.key.toLowerCase()==='a') moveLeft=false;
+    if(e.key==='ArrowRight'||e.key.toLowerCase()==='d') moveRight=false;
+    if(e.key===' ') keys.space=false;
+    const map={'ArrowUp':'bN','ArrowDown':'bS','ArrowLeft':'bW','ArrowRight':'bE'};
+    if(map[e.key]) document.getElementById(map[e.key]).dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));
+  });
+  reset(); requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
