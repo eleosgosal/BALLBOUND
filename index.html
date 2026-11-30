@@ -126,14 +126,15 @@
   const W = 960, H = 540;
   let dpr = 1, scale = 1, ox = 0, oy = 0;
   let last = 0, cameraX = 0;
-  const world = { floorY: 430, platform: {x:-100000, y:430, w:200000, h:120} };
+  const world = { floorY: 430 };
   const MAX_HEALTH = 50;
   const BALL_DAMAGE = 10;
-  const player = { x:150, y:0, w:32, h:32, vx:0, vy:0, grounded:false, health:MAX_HEALTH, invuln:0, lastDamage:-Infinity };
+  const player = { x:150, y:0, w:32, h:32, vx:0, vy:0, grounded:false, health:MAX_HEALTH, invuln:0, lastDamage:-Infinity, angle:0 };
   let ball = null;
   let moveLeft = false, moveRight = false;
-  let jumpQueued = false;
   let jumpHeld = false;
+  let jumpBuffer = 0;
+  let coyoteTime = 0;
   let jumpsUsed = 0;
   const BALL_SPEED = 360;
   const PLAYER_SPEED = 245;
@@ -143,6 +144,7 @@
     bNW:[-Math.SQRT1_2,-Math.SQRT1_2], bN:[0,-1], bNE:[Math.SQRT1_2,-Math.SQRT1_2],
     bW:[-1,0], bE:[1,0], bSW:[-Math.SQRT1_2,Math.SQRT1_2], bS:[0,1], bSE:[Math.SQRT1_2,Math.SQRT1_2]
   };
+
   function isPortrait() {
     return window.matchMedia('(orientation: portrait)').matches || window.innerHeight > window.innerWidth;
   }
@@ -150,9 +152,7 @@
     const rect = canvas.getBoundingClientRect();
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (isPortrait()) {
-      // Avoid rendering a letterboxed game scene into a portrait-sized canvas.
-      canvas.width = 1; canvas.height = 1;
-      scale = 1; ox = 0; oy = 0;
+      canvas.width = 1; canvas.height = 1; scale = 1; ox = 0; oy = 0;
       return;
     }
     canvas.width = Math.max(1, Math.round(rect.width*dpr));
@@ -169,107 +169,60 @@
   function bindPress(id, onDown, onUp) {
     const el = document.getElementById(id);
     const pointers = new Set();
-    // Game controls should not retain keyboard focus after a tap/click.
-    el.addEventListener('focus',()=>el.blur());
+    el.addEventListener('focus', () => el.blur());
     const down = e => {
-      e.preventDefault();
-      e.stopPropagation();
+      e.preventDefault(); e.stopPropagation();
       if (pointers.has(e.pointerId)) return;
       pointers.add(e.pointerId);
       try { el.setPointerCapture(e.pointerId); } catch (_) {}
-      el.classList.add('active');
-      el.blur();
-      onDown(e);
+      el.classList.add('active'); el.blur(); onDown(e);
     };
     const up = e => {
       if (!pointers.has(e.pointerId)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      pointers.delete(e.pointerId);
-      if (pointers.size === 0) {
-        el.classList.remove('active');
-        if (onUp) onUp(e);
-      }
+      e.preventDefault(); e.stopPropagation(); pointers.delete(e.pointerId);
+      if (pointers.size === 0) { el.classList.remove('active'); if (onUp) onUp(e); }
     };
     el.addEventListener('pointerdown', down);
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', up);
     el.addEventListener('lostpointercapture', up);
   }
+
   function setBallDirection(dir) {
-    const length=Math.hypot(dir[0],dir[1]) || 1;
-    const vx=(dir[0]/length)*BALL_SPEED;
-    const vy=(dir[1]/length)*BALL_SPEED;
+    const length = Math.hypot(dir[0],dir[1]) || 1;
+    const vx = dir[0]/length*BALL_SPEED, vy = dir[1]/length*BALL_SPEED;
     if (!ball) {
-      // The camera tracks the player; the ball remains an independent world object.
-      ball = {
-        x:player.x+player.w/2+(dir[0]/length)*34,
-        y:player.y+player.h/2+(dir[1]/length)*34,
-        vx, vy, r:14, rider:false
-      };
+      ball = { x:player.x+player.w/2+(dir[0]/length)*34, y:player.y+player.h/2+(dir[1]/length)*34, vx, vy, r:14, rider:false };
     } else {
-      ball.vx=vx;
-      ball.vy=vy;
-      ball.rider=false;
+      ball.vx = vx; ball.vy = vy; ball.rider = false;
     }
     updateStatus();
   }
-  bindPress('moveLeft',()=>moveLeft=true,()=>moveLeft=false);
-  bindPress('moveRight',()=>moveRight=true,()=>moveRight=false);
-  bindPress('jump',()=>{jumpHeld=true;jumpQueued=true;},()=>{jumpHeld=false;});
-  Object.entries(directions).forEach(([id,dir]) => {
-    bindPress(id,()=>setBallDirection(dir));
-  });
-  bindPress('recall',()=>{
-    if(ball){ball=null;updateStatus();}
-  });
-  function updateStatus(){
+  bindPress('moveLeft', () => moveLeft=true, () => moveLeft=false);
+  bindPress('moveRight', () => moveRight=true, () => moveRight=false);
+  bindPress('jump', () => { jumpHeld=true; jumpBuffer=0.22; }, () => { jumpHeld=false; });
+  Object.entries(directions).forEach(([id,dir]) => bindPress(id, () => setBallDirection(dir)));
+  bindPress('recall', () => { if (ball) { ball=null; updateStatus(); } });
+
+  function updateStatus() {
     status.classList.toggle('active', Boolean(ball));
     status.classList.toggle('ready', !ball);
     status.setAttribute('aria-label', ball ? 'Ball active' : 'Ball ready');
   }
-  function reset() {
-    player.x=150; player.y=world.floorY-player.h; player.vx=0; player.vy=0;
-    player.health=MAX_HEALTH; player.invuln=0; player.lastDamage=-Infinity; player.grounded=true;
-    moveLeft=false; moveRight=false; jumpQueued=false; jumpHeld=false; jumpsUsed=0;
-    ball=null; cameraX=0;
-    looseBlocks.forEach((block,i)=>{block.x=initialLooseBlocks[i].x;block.y=initialLooseBlocks[i].y;block.vx=0;block.vy=0;});
-    overlay.classList.remove('show'); updateHealth(); updateStatus();
+  function clamp(v,a,b) { return Math.max(a,Math.min(b,v)); }
+  function rectsOverlap(a,b) { return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+  function groundYAt(x) {
+    if (x >= slope.x && x <= slope.x+slope.w) return slope.y+slope.h*(1-(x-slope.x)/slope.w);
+    return world.floorY;
   }
-  document.getElementById('restart').addEventListener('click',reset);
-  function updateHealth(){
-    const fraction=clamp(player.health/MAX_HEALTH,0,1);
-    healthFill.style.width=`${fraction*100}%`;
-    healthValue.textContent=`${player.health} / ${MAX_HEALTH}`;
-    healthTrack.setAttribute('aria-valuenow',String(player.health));
-  }
-  function damagePlayer(now) {
-    if(now-player.lastDamage < .75 || player.health<=0) return;
-    player.health=Math.max(0,player.health-BALL_DAMAGE);
-    player.lastDamage=now; player.invuln=.75; updateHealth();
-    if(player.health<=0) overlay.classList.add('show');
-  }
-  function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
-  function circleTopAtPlayer(circleX,circleY,playerX,playerWidth,radius) {
-    const nearestX=clamp(circleX,playerX,playerX+playerWidth);
-    const dx=circleX-nearestX;
-    if(Math.abs(dx)>radius) return null;
-    return circleY-Math.sqrt(Math.max(0,radius*radius-dx*dx));
-  }
-  function circleTouchesPlayer(circleX,circleY,radius) {
-    const nearestX=clamp(circleX,player.x,player.x+player.w);
-    const nearestY=clamp(circleY,player.y,player.y+player.h);
-    const dx=circleX-nearestX, dy=circleY-nearestY;
-    // Tiny numerical tolerance includes exact tangency, so standing on the
-    // platform surface can never avoid the matching damage hitbox.
-    return dx*dx+dy*dy <= radius*radius+0.01;
-  }
-  // Test-map geometry. Anchored objects cannot be moved; loose blocks can.
+
+  // Map objects: anchored geometry blocks movement; loose blocks can be pushed.
   const anchoredSolids = [
     {x:820,y:350,w:64,h:80,type:'anchored block'},
     {x:930,y:220,w:38,h:210,type:'wall'}
   ];
   const slope = {x:650,y:360,w:150,h:70};
+  const slopeAngle = -Math.atan2(slope.h,slope.w);
   const spikeTrap = {x:350,y:world.floorY-30,w:58,h:30};
   const looseBlocks = [
     {x:485,y:world.floorY-34,w:34,h:34,vx:0,vy:0},
@@ -277,339 +230,439 @@
     {x:567,y:world.floorY-34,w:34,h:34,vx:0,vy:0},
     {x:608,y:world.floorY-34,w:34,h:34,vx:0,vy:0}
   ];
-  const initialLooseBlocks = looseBlocks.map(({x,y})=>({x,y}));
-  function groundYAt(x) {
-    if(x>=slope.x && x<=slope.x+slope.w){
-      const t=(x-slope.x)/slope.w;
-      return slope.y+slope.h*(1-t);
+  const initialLooseBlocks = looseBlocks.map(({x,y}) => ({x,y}));
+
+  function updateHealth() {
+    const fraction = clamp(player.health/MAX_HEALTH,0,1);
+    healthFill.style.width = `${fraction*100}%`;
+    healthValue.textContent = `${player.health} / ${MAX_HEALTH}`;
+    healthTrack.setAttribute('aria-valuenow',String(player.health));
+  }
+  function damagePlayer(now) {
+    if (now-player.lastDamage < .75 || player.health<=0) return;
+    player.health = Math.max(0,player.health-BALL_DAMAGE);
+    player.lastDamage = now; player.invuln = .75; updateHealth();
+    if (player.health<=0) overlay.classList.add('show');
+  }
+
+  function playerCanOccupyAt(x,y) {
+    const feet = y+player.h;
+    const support = groundYAt(x+player.w/2);
+    if (feet > support+0.001) return false;
+    const candidate = {x,y,w:player.w,h:player.h};
+    if (anchoredSolids.some(s => rectsOverlap(candidate,s))) return false;
+    if (looseBlocks.some(b => rectsOverlap(candidate,b))) return false;
+    return true;
+  }
+
+  // Plan an entire block chain before applying it. A failed push changes nothing.
+  function planBlockChain(block,dx,dy,plans,visiting) {
+    if (plans.has(block)) return true;
+    if (visiting.has(block)) return false;
+    visiting.add(block);
+    let x = block.x+dx, y = block.y+dy;
+    const floor = groundYAt(x+block.w/2);
+    if (y+block.h > floor) y = floor-block.h;
+    const target = {x,y,w:block.w,h:block.h};
+    if (target.x < 0 || anchoredSolids.some(s => rectsOverlap(target,s))) return false;
+    for (const other of looseBlocks) {
+      if (other===block) continue;
+      const otherTarget = plans.get(other) || other;
+      if (rectsOverlap(target,otherTarget)) {
+        if (!planBlockChain(other,dx,dy,plans,visiting)) return false;
+        const movedOther = plans.get(other);
+        if (rectsOverlap(target,movedOther)) return false;
+      }
     }
-    return world.floorY;
+    plans.set(block,{x,y,w:block.w,h:block.h});
+    visiting.delete(block);
+    return true;
   }
-  function rectsOverlap(a,b){
-    return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y;
+  function pushBlockChain(block,dx,dy,velocityX=0,velocityY=0) {
+    const plans = new Map();
+    if (!planBlockChain(block,dx,dy,plans,new Set())) return false;
+    for (const [item,target] of plans) {
+      item.x = target.x; item.y = target.y;
+      if (velocityX) item.vx = velocityX;
+      if (velocityY) item.vy = velocityY;
+    }
+    return true;
   }
-  function circlePlayerContact(x,y) {
-    const nearestX=clamp(x,player.x,player.x+player.w);
-    const nearestY=clamp(y,player.y,player.y+player.h);
-    const dx=x-nearestX, dy=y-nearestY;
+
+  function surfaceBelowPlayer(x,feetY) {
+    let best = groundYAt(x+player.w/2);
+    for (const solid of anchoredSolids) {
+      if (x+player.w>solid.x && x<solid.x+solid.w && solid.y>=feetY-3 && solid.y<best) best=solid.y;
+    }
+    for (const block of looseBlocks) {
+      if (x+player.w>block.x && x<block.x+block.w && block.y>=feetY-3 && block.y<best) best=block.y;
+    }
+    return best;
+  }
+
+  function movePlayerHorizontal(dx,dt) {
+    if (Math.abs(dx)<0.0001) return;
+    const steps = Math.max(1,Math.ceil(Math.abs(dx)/2));
+    const step = dx/steps;
+    for (let i=0;i<steps;i++) {
+      const nextX = player.x+step;
+      let nextY = player.y;
+      if (player.grounded) {
+        const nextSurface = surfaceBelowPlayer(nextX,player.y+player.h);
+        const rise = player.y+player.h-nextSurface;
+        if (rise>0) {
+          if (rise>13) { player.vx=0; break; }
+          nextY = nextSurface-player.h;
+        }
+      }
+      const target = {x:nextX,y:nextY,w:player.w,h:player.h};
+      let blocked = anchoredSolids.some(s=>rectsOverlap(target,s));
+      if (blocked) { player.vx=0; break; }
+      let pushFailed = false;
+      for (const block of looseBlocks) {
+        if (rectsOverlap(target,block)) {
+          const velocity = Math.sign(step)*Math.max(PLAYER_SPEED*.55,Math.abs(player.vx)*.55);
+          if (!pushBlockChain(block,step,0,velocity,0)) { pushFailed=true; break; }
+        }
+      }
+      if (pushFailed) { player.vx=0; break; }
+      if (anchoredSolids.some(s=>rectsOverlap(target,s)) || looseBlocks.some(b=>rectsOverlap(target,b))) { player.vx=0; break; }
+      player.x=nextX; player.y=nextY;
+    }
+  }
+
+  function movePlayerVertical(dy) {
+    const previousBottom = player.y+player.h;
+    const steps = Math.max(1,Math.ceil(Math.abs(dy)/2));
+    const step = steps ? dy/steps : 0;
+    if (Math.abs(dy)<0.0001) {
+      const support = surfaceBelowPlayer(player.x,player.y+player.h);
+      if (Math.abs(player.y+player.h-support)<=1.5) {
+        player.y=support-player.h; player.vy=0; player.grounded=true; jumpsUsed=0;
+      } else player.grounded=false;
+      return;
+    }
+    for (let i=0;i<steps;i++) {
+      const nextY=player.y+step;
+      const currentBottom=player.y+player.h;
+      const nextBottom=nextY+player.h;
+      const xOverlap = s => player.x+player.w>s.x && player.x<s.x+s.w;
+      let landingY=Infinity;
+      if (step>0) {
+        const terrainY=groundYAt(player.x+player.w/2);
+        if (currentBottom<=terrainY+1.5 && nextBottom>=terrainY) landingY=Math.min(landingY,terrainY);
+        for (const solid of [...anchoredSolids,...looseBlocks]) {
+          if (xOverlap(solid) && currentBottom<=solid.y+1.5 && nextBottom>=solid.y) landingY=Math.min(landingY,solid.y);
+        }
+        if (landingY<Infinity) {
+          player.y=landingY-player.h; player.vy=0; player.grounded=true; jumpsUsed=0; return;
+        }
+      } else {
+        for (const solid of [...anchoredSolids,...looseBlocks]) {
+          if (xOverlap(solid) && player.y>=solid.y+solid.h-1.5 && nextY<=solid.y+solid.h) {
+            player.y=solid.y+solid.h; player.vy=0; return;
+          }
+        }
+      }
+      if (!playerCanOccupyAt(player.x,nextY)) {
+        player.vy=0;
+        if (step>0) {
+          const support=surfaceBelowPlayer(player.x,player.y+player.h);
+          if (player.y+player.h<=support+2) { player.y=support-player.h; player.grounded=true; jumpsUsed=0; }
+        }
+        return;
+      }
+      player.y=nextY;
+    }
+    player.grounded=false;
+    const support=surfaceBelowPlayer(player.x,player.y+player.h);
+    if (player.y+player.h>=support-1.5 && player.vy>=0) {
+      player.y=support-player.h; player.vy=0; player.grounded=true; jumpsUsed=0;
+    }
+  }
+
+  function updatePlayerAngle() {
+    const centerX=player.x+player.w/2;
+    const onSlope=player.grounded && centerX>=slope.x && centerX<=slope.x+slope.w &&
+      Math.abs(player.y+player.h-groundYAt(centerX))<2.5;
+    player.angle=onSlope?slopeAngle:0;
+  }
+
+  function circleTopAtPlayer(circleX,circleY,playerX,playerWidth,radius) {
+    const nearestX=clamp(circleX,playerX,playerX+playerWidth);
+    const dx=circleX-nearestX;
+    if (Math.abs(dx)>radius) return null;
+    return circleY-Math.sqrt(Math.max(0,radius*radius-dx*dx));
+  }
+  function circleTouchesPlayer(circleX,circleY,radius) {
+    const nearestX=clamp(circleX,player.x,player.x+player.w);
+    const nearestY=clamp(circleY,player.y,player.y+player.h);
+    const dx=circleX-nearestX, dy=circleY-nearestY;
+    return dx*dx+dy*dy<=radius*radius+0.01;
+  }
+  function circlePlayerContact(circleX,circleY) {
+    const nearestX=clamp(circleX,player.x,player.x+player.w);
+    const nearestY=clamp(circleY,player.y,player.y+player.h);
+    const dx=circleX-nearestX, dy=circleY-nearestY;
     const distance=Math.hypot(dx,dy);
-    if(distance>=ball.r) return null;
-    let nx,ny;
-    let penetration;
-    if(distance>0.0001){
-      nx=dx/distance; ny=dy/distance;
-      penetration=ball.r-distance;
+    if (distance>=ball.r) return null;
+    let nx,ny,penetration;
+    if (distance>0.0001) {
+      nx=dx/distance; ny=dy/distance; penetration=ball.r-distance;
     } else {
-      // If a fast frame puts the centre inside the player, use the side the
-      // ball arrived from and calculate the full distance needed to clear it.
       const speed=Math.hypot(ball.vx,ball.vy)||1;
       nx=-ball.vx/speed; ny=-ball.vy/speed;
       let exitDistance=Infinity;
-      if(nx< -0.0001) exitDistance=Math.min(exitDistance,(x-player.x)/(-nx));
-      if(nx> 0.0001) exitDistance=Math.min(exitDistance,(player.x+player.w-x)/nx);
-      if(ny< -0.0001) exitDistance=Math.min(exitDistance,(y-player.y)/(-ny));
-      if(ny> 0.0001) exitDistance=Math.min(exitDistance,(player.y+player.h-y)/ny);
+      if(nx<-.0001) exitDistance=Math.min(exitDistance,(circleX-player.x)/(-nx));
+      if(nx>.0001) exitDistance=Math.min(exitDistance,(player.x+player.w-circleX)/nx);
+      if(ny<-.0001) exitDistance=Math.min(exitDistance,(circleY-player.y)/(-ny));
+      if(ny>.0001) exitDistance=Math.min(exitDistance,(player.y+player.h-circleY)/ny);
       penetration=ball.r+Math.max(0,exitDistance);
     }
     return {nx,ny,penetration};
   }
-  function playerCanOccupyAt(x,y) {
-    const supportY=groundYAt(x+player.w/2);
-    if(y+player.h>supportY+0.001) return false;
-    for(const solid of anchoredSolids){
-      if(x<solid.x+solid.w && x+player.w>solid.x &&
-         y<solid.y+solid.h && y+player.h>solid.y) return false;
-    }
-    for(const block of looseBlocks){
-      if(x<block.x+block.w && x+player.w>block.x &&
-         y<block.y+block.h && y+player.h>block.y) return false;
-    }
-    return true;
-  }
+
   function tryPushPlayer(dx,dy) {
     const distance=Math.hypot(dx,dy);
-    const steps=Math.max(1,Math.ceil(distance/0.5));
+    const steps=Math.max(1,Math.ceil(distance/1));
     const sx=dx/steps, sy=dy/steps;
     for(let i=0;i<steps;i++){
-      const nextX=player.x+sx, nextY=player.y+sy;
-      if(!playerCanOccupyAt(nextX,nextY)) return false;
-      player.x=nextX; player.y=nextY;
+      const nx=player.x+sx, ny=player.y+sy;
+      const target={x:nx,y:ny,w:player.w,h:player.h};
+      if(anchoredSolids.some(s=>rectsOverlap(target,s))) return false;
+      if(groundYAt(nx+player.w/2)<ny+player.h-.001) return false;
+      for(const block of looseBlocks){
+        if(rectsOverlap(target,block) && !pushBlockChain(block,sx,sy, sx*60, sy*60)) return false;
+      }
+      if(looseBlocks.some(b=>rectsOverlap(target,b))) return false;
+      player.x=nx; player.y=ny;
     }
-    if(player.y+player.h>=world.floorY-0.001){
-      player.y=world.floorY-player.h;
-      if(dy>0) player.vy=0;
-      player.grounded=true;
-    } else {
-      if(dy<0 && player.vy>0) player.vy=0;
-      player.grounded=false;
-    }
+    player.grounded=false;
     return true;
   }
-  function movePlayerThroughWorld(dx,dy) {
-    // Resolve the player's own movement against the same anchored geometry,
-    // so a wall that stops a ball-push also genuinely pins the player.
-    const steps=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))/0.5));
-    const sx=dx/steps, sy=dy/steps;
-    for(let i=0;i<steps;i++){
-      if(Math.abs(sx)>0.0001){
-        const nextX=player.x+sx;
-        const nextGround=groundYAt(nextX+player.w/2);
-        const currentGround=groundYAt(player.x+player.w/2);
-        const steppingUp=player.y+player.h>=currentGround-2 && nextGround<currentGround;
-        if(steppingUp && currentGround-nextGround<=12 && playerCanOccupyAt(nextX,nextGround-player.h)){
-          player.x=nextX; player.y=nextGround-player.h; player.vy=0; player.grounded=true;
-        } else if(playerCanOccupyAt(nextX,player.y)) player.x=nextX;
-        else player.vx=0;
-      }
-      if(Math.abs(sy)>0.0001){
-        if(playerCanOccupyAt(player.x,player.y+sy)) player.y+=sy;
-        else player.vy=0;
-      }
-    }
-  }
   function reflectBallFromPlayer(contact) {
-    // Recheck after a partial push, then move the ball out of the player
-    // before reflecting it so it cannot remain embedded on the next frame.
-    const current=circlePlayerContact(ball.x,ball.y) || contact;
-    ball.x+=current.nx*(current.penetration+0.05);
-    ball.y+=current.ny*(current.penetration+0.05);
+    const current=circlePlayerContact(ball.x,ball.y)||contact;
+    ball.x+=current.nx*(current.penetration+.05);
+    ball.y+=current.ny*(current.penetration+.05);
     const dot=ball.vx*current.nx+ball.vy*current.ny;
-    if(dot<0){
-      ball.vx-=2*dot*current.nx;
-      ball.vy-=2*dot*current.ny;
-    } else {
-      ball.vx=-ball.vx; ball.vy=-ball.vy;
-    }
+    if(dot<0){ball.vx-=2*dot*current.nx;ball.vy-=2*dot*current.ny;}
+    else {ball.vx=-ball.vx;ball.vy=-ball.vy;}
     const speed=Math.hypot(ball.vx,ball.vy)||1;
-    ball.vx=ball.vx/speed*BALL_SPEED;
-    ball.vy=ball.vy/speed*BALL_SPEED;
-    ball.rider=false;
+    ball.vx=ball.vx/speed*BALL_SPEED;ball.vy=ball.vy/speed*BALL_SPEED;ball.rider=false;
   }
-  function update(dt,now) {
-    if(overlay.classList.contains('show') || isPortrait()) return;
-    const previousPlayerX=player.x;
-    const previousPlayerY=player.y;
-    const previousPlayerBottom=previousPlayerY+player.h;
-    const dir=(moveRight?1:0)-(moveLeft?1:0);
-    player.vx=dir*PLAYER_SPEED;
 
-    let jumpedThisFrame=false;
-    const canJump = jumpsUsed < 2 && (jumpQueued || (jumpHeld && player.grounded));
-    if(canJump){
-      player.vy=-JUMP_SPEED;
-      player.grounded=false;
-      jumpsUsed++;
-      jumpedThisFrame=true;
-      if(ball) ball.rider=false;
+  function blockSupportY(block) {
+    let support=groundYAt(block.x+block.w/2);
+    const feet=block.y+block.h;
+    for(const solid of anchoredSolids){
+      if(block.x+block.w>solid.x && block.x<solid.x+solid.w && solid.y>=feet-2 && solid.y<support) support=solid.y;
     }
-    jumpQueued=false;
-    let playerDeltaY=0;
-    if(!(ball && ball.rider && !jumpedThisFrame)){
-      player.vy+=GRAVITY*dt;
-      playerDeltaY=player.vy*dt;
+    for(const other of looseBlocks){
+      if(other===block) continue;
+      if(block.x+block.w>other.x && block.x<other.x+other.w && other.y>=feet-2 && other.y<support) support=other.y;
     }
-    movePlayerThroughWorld(player.vx*dt,playerDeltaY);
-    const playerGroundY=groundYAt(player.x+player.w/2);
-    if(player.y+player.h>=playerGroundY){
-      player.y=playerGroundY-player.h; player.vy=0; player.grounded=true; jumpsUsed=0;
-    } else player.grounded=false;
-
-    if(ball){
-      const oldX=ball.x, oldY=ball.y;
-      const wasRider=ball.rider;
-      const currentSpeed=Math.hypot(ball.vx,ball.vy);
-      if(currentSpeed>0){
-        ball.vx=ball.vx/currentSpeed*BALL_SPEED;
-        ball.vy=ball.vy/currentSpeed*BALL_SPEED;
+    return support;
+  }
+  function updateLooseBlocks(dt) {
+    const movedHorizontally=new Set();
+    for(const block of looseBlocks){
+      block.vy=Math.min(900,block.vy+GRAVITY*dt);
+      if(!movedHorizontally.has(block)&&Math.abs(block.vx)>.1){
+        const before=looseBlocks.map(b=>[b,b.x,b.y]);
+        const dx=block.vx*dt;
+        if(pushBlockChain(block,dx,0,0,0)){
+          for(const [item,x,y] of before) if(Math.abs(item.x-x)>.0001||Math.abs(item.y-y)>.0001) movedHorizontally.add(item);
+        } else block.vx=0;
       }
-      ball.x+=ball.vx*dt;
-      ball.y+=ball.vy*dt;
-      const ballGroundY=groundYAt(ball.x);
-      if(ball.y+ball.r>=ballGroundY){
-        ball.y=ballGroundY-ball.r;
-        ball.vy=-Math.abs(ball.vy);
-      }
-      for(const solid of anchoredSolids){
-        const nearestX=clamp(ball.x,solid.x,solid.x+solid.w);
-        const nearestY=clamp(ball.y,solid.y,solid.y+solid.h);
-        const dx=ball.x-nearestX, dy=ball.y-nearestY;
-        if(dx*dx+dy*dy<ball.r*ball.r){
-          if(Math.abs(dx)>Math.abs(dy)){
-            ball.x=nearestX+Math.sign(dx||-ball.vx)*ball.r;
-            ball.vx=-ball.vx;
-          } else {
-            ball.y=nearestY+Math.sign(dy||-ball.vy)*ball.r;
-            ball.vy=-ball.vy;
+      block.vx*=Math.exp(-7*dt);
+      const oldBottom=block.y+block.h;
+      let nextY=block.y+block.vy*dt;
+      const support=blockSupportY(block);
+      if(block.vy>=0 && oldBottom<=support+1.5 && nextY+block.h>=support){
+        nextY=support-block.h;block.vy=0;
+      } else if(block.vy<0){
+        for(const solid of [...anchoredSolids,...looseBlocks.filter(b=>b!==block)]){
+          if(block.x+block.w>solid.x && block.x<solid.x+solid.w && block.y>=solid.y+solid.h-1 && nextY<=solid.y+solid.h){
+            nextY=solid.y+solid.h;block.vy=0;break;
           }
         }
       }
-      const touchedPlayerAtImpact=circleTouchesPlayer(ball.x,ball.y,ball.r);
+      block.y=nextY;
+    }
+  }
 
-      // Carry a player who was already standing on the ball. If the carry is
-      // blocked by anchored geometry, the normal collision response below
-      // separates the two rather than allowing the player to clip.
+  function collideBallWithBlocks() {
+    for(const block of looseBlocks){
+      const nearestX=clamp(ball.x,block.x,block.x+block.w);
+      const nearestY=clamp(ball.y,block.y,block.y+block.h);
+      const dx=ball.x-nearestX,dy=ball.y-nearestY;
+      if(dx*dx+dy*dy>=ball.r*ball.r) continue;
+      const overlapX=ball.r-Math.abs(dx),overlapY=ball.r-Math.abs(dy);
+      const hitX=overlapX<=overlapY;
+      const direction=hitX?Math.sign(ball.vx||dx||1):Math.sign(ball.vy||dy||1);
+      const amount=(hitX?overlapX:overlapY)+1;
+      const moved=pushBlockChain(block,hitX?direction*amount:0,hitX?0:direction*amount,
+        hitX?ball.vx*.82:0,hitX?0:ball.vy*.82);
+      if(!moved){
+        if(hitX){ball.x=direction>0?block.x-ball.r-.1:block.x+block.w+ball.r+.1;ball.vx=-ball.vx;}
+        else {ball.y=direction>0?block.y-ball.r-.1:block.y+block.h+ball.r+.1;ball.vy=-ball.vy;}
+      }
+    }
+  }
+
+  function reset() {
+    player.x=150; player.y=world.floorY-player.h; player.vx=0; player.vy=0;
+    player.health=MAX_HEALTH; player.invuln=0; player.lastDamage=-Infinity; player.grounded=true; player.angle=0;
+    moveLeft=false;moveRight=false;jumpHeld=false;jumpBuffer=0;coyoteTime=0;jumpsUsed=0;
+    ball=null;cameraX=0;
+    looseBlocks.forEach((block,i)=>{block.x=initialLooseBlocks[i].x;block.y=initialLooseBlocks[i].y;block.vx=0;block.vy=0;});
+    overlay.classList.remove('show');updateHealth();updateStatus();
+  }
+  document.getElementById('restart').addEventListener('click',reset);
+
+  function update(dt,now) {
+    if(overlay.classList.contains('show')||isPortrait()) return;
+    const previousPlayerX=player.x;
+    const previousPlayerY=player.y;
+    const previousPlayerBottom=previousPlayerY+player.h;
+    if(player.grounded) coyoteTime=.14; else coyoteTime=Math.max(0,coyoteTime-dt);
+
+    // A short input buffer prevents brief taps from being lost between frames.
+    if(jumpHeld&&player.grounded&&jumpsUsed===0) jumpBuffer=Math.max(jumpBuffer,.05);
+    let jumpedThisFrame=false;
+    if(jumpBuffer>0&&jumpsUsed<2&&(player.grounded||coyoteTime>0||jumpsUsed===1)){
+      player.vy=-JUMP_SPEED;player.grounded=false;jumpsUsed++;jumpBuffer=0;coyoteTime=0;jumpedThisFrame=true;
+      if(ball) ball.rider=false;
+    } else jumpBuffer=Math.max(0,jumpBuffer-dt);
+
+    const direction=(moveRight?1:0)-(moveLeft?1:0);
+    player.vx=direction*PLAYER_SPEED;
+    movePlayerHorizontal(player.vx*dt,dt);
+
+    const riding=Boolean(ball&&ball.rider&&!jumpedThisFrame);
+    if(!riding) player.vy+=GRAVITY*dt;
+    movePlayerVertical(riding?0:player.vy*dt);
+    updateLooseBlocks(dt);
+
+    if(ball){
+      const oldX=ball.x,oldY=ball.y,wasRider=ball.rider;
+      const speed=Math.hypot(ball.vx,ball.vy);
+      if(speed>0){ball.vx=ball.vx/speed*BALL_SPEED;ball.vy=ball.vy/speed*BALL_SPEED;}
+      ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;
+      const floorY=groundYAt(ball.x);
+      if(ball.y+ball.r>=floorY){ball.y=floorY-ball.r;ball.vy=-Math.abs(ball.vy);}
+      for(const solid of anchoredSolids){
+        const nearestX=clamp(ball.x,solid.x,solid.x+solid.w),nearestY=clamp(ball.y,solid.y,solid.y+solid.h);
+        const dx=ball.x-nearestX,dy=ball.y-nearestY;
+        if(dx*dx+dy*dy<ball.r*ball.r){
+          if(Math.abs(dx)>Math.abs(dy)){ball.x=nearestX+Math.sign(dx||-ball.vx)*ball.r;ball.vx=-ball.vx;}
+          else{ball.y=nearestY+Math.sign(dy||-ball.vy)*ball.r;ball.vy=-ball.vy;}
+        }
+      }
+      collideBallWithBlocks();
+      const touchedAtImpact=circleTouchesPlayer(ball.x,ball.y,ball.r);
       let riderCarried=false;
-      if(wasRider && !jumpedThisFrame){
-        const carryX=ball.x-oldX, carryY=ball.y-oldY;
-        riderCarried=tryPushPlayer(carryX,carryY);
+      if(wasRider&&!jumpedThisFrame){
+        riderCarried=tryPushPlayer(ball.x-oldX,ball.y-oldY);
       }
       ball.rider=riderCarried;
-
-      const currentBottom=player.y+player.h;
       const topSurface=circleTopAtPlayer(ball.x,ball.y,player.x,player.w,ball.r);
-      const previousBottom=previousPlayerY+player.h;
       const previousTopSurface=circleTopAtPlayer(oldX,oldY,previousPlayerX,player.w,ball.r);
-      const landedOnTop = !jumpedThisFrame && topSurface!==null && previousTopSurface!==null &&
-        previousBottom<=previousTopSurface+1 && currentBottom>=topSurface-1 &&
-        player.vy-ball.vy>0;
-
-      if(riderCarried){
-        // Preserve an existing rider in every direction, including downward.
-        ball.rider=true;
-      } else if(landedOnTop){
-        // A genuine top-down landing is the only collision that places the
-        // player on the ball. A ball descending into the player's side or
-        // underside is handled as a push, never as a platform snap.
-        player.y=topSurface-player.h;
-        player.vy=0;
-        player.grounded=true;
-        ball.rider=true;
-      } else {
+      const landedOnTop=!jumpedThisFrame&&!riderCarried&&topSurface!==null&&previousTopSurface!==null&&
+        previousPlayerBottom<=previousTopSurface+1&&player.y+player.h>=topSurface-1&&player.vy-ball.vy>0;
+      if(riderCarried){ball.rider=true;}
+      else if(landedOnTop){player.y=topSurface-player.h;player.vy=0;player.grounded=true;jumpsUsed=0;ball.rider=true;}
+      else{
         const contact=circlePlayerContact(ball.x,ball.y);
         if(contact){
           const approach=ball.vx*contact.nx+ball.vy*contact.ny;
           if(approach<0){
-            // Push along the contact normal. If a wall/floor prevents movement,
-            // the ball is moved clear and reflected away from the player.
-            const pushDistance=contact.penetration+0.05;
-            const pushed=tryPushPlayer(-contact.nx*pushDistance,-contact.ny*pushDistance);
+            const pushed=tryPushPlayer(-contact.nx*(contact.penetration+.05),-contact.ny*(contact.penetration+.05));
             if(!pushed) reflectBallFromPlayer(contact);
-          } else {
-            // The player moved into a ball that was already moving away.
-            // Cancel the player's attempted movement instead of dragging the
-            // player through the ball or changing the ball's travel speed.
-            player.x=previousPlayerX;
-            player.y=previousPlayerY;
-            player.vy=0;
-            const remaining=circlePlayerContact(ball.x,ball.y);
-            if(remaining){
-              ball.x+=remaining.nx*(remaining.penetration+0.05);
-              ball.y+=remaining.ny*(remaining.penetration+0.05);
-            }
+          }else{
+            const remainder=circlePlayerContact(ball.x,ball.y);
+            if(remainder){ball.x+=remainder.nx*(remainder.penetration+.05);ball.y+=remainder.ny*(remainder.penetration+.05);}
           }
         }
       }
-
-      // The ball can shove loose blocks; anchored geometry remains immovable.
-      for(const block of looseBlocks){
-        block.vy=Math.min(900,block.vy+GRAVITY*dt);
-        block.y+=block.vy*dt;
-        const blockGround=groundYAt(block.x+block.w/2);
-        if(block.y+block.h>blockGround){block.y=blockGround-block.h;block.vy=0;}
-        const closestX=clamp(ball.x,block.x,block.x+block.w);
-        const closestY=clamp(ball.y,block.y,block.y+block.h);
-        const bx=ball.x-closestX, by=ball.y-closestY;
-        if(bx*bx+by*by<ball.r*ball.r){
-          const pushX=Math.sign(ball.vx)*Math.max(2,Math.abs(ball.vx)*dt+2);
-          const next={x:block.x+pushX,y:block.y,w:block.w,h:block.h};
-          const blocked=anchoredSolids.some(s=>rectsOverlap(next,s)) ||
-            looseBlocks.some(other=>other!==block && rectsOverlap(next,other));
-          if(!blocked && next.x>=0){block.x=next.x;}
-          else {ball.vx=-ball.vx;ball.x+=Math.sign(ball.vx)*3;}
-        }
-      }
-
-      // Matching circle/rectangle contact is also the damage test.
-      if(touchedPlayerAtImpact || circleTouchesPlayer(ball.x,ball.y,ball.r)) damagePlayer(now);
+      if(touchedAtImpact||circleTouchesPlayer(ball.x,ball.y,ball.r)) damagePlayer(now);
     }
-    // The spike trap uses the same damage cooldown and health system as the ball.
+
     if(rectsOverlap(player,spikeTrap)) damagePlayer(now);
+    const support=surfaceBelowPlayer(player.x,player.y+player.h);
+    if(!player.grounded&&player.vy>=0&&player.y+player.h>=support-1){
+      player.y=support-player.h;player.vy=0;player.grounded=true;jumpsUsed=0;
+    }
+    updatePlayerAngle();
     player.invuln=Math.max(0,.75-(now-player.lastDamage));
-    // Camera follows the player continuously. The ball never becomes the camera target.
     cameraX=Math.max(0,player.x-W*.36);
   }
+
   function draw() {
     if(isPortrait()) return;
     const rect=canvas.getBoundingClientRect();
-    ctx.setTransform(dpr,0,0,dpr,0,0);
-    ctx.clearRect(0,0,rect.width,rect.height);
+    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);
     ctx.fillStyle='#000';ctx.fillRect(0,0,rect.width,rect.height);
-    ctx.save();
-    ctx.translate(ox,oy);ctx.scale(scale,scale);
-    ctx.save();ctx.translate(-cameraX,0);
-    // Subtle repeating world markers make horizontal movement visible.
-    const markerStart=Math.floor((cameraX-120)/160)*160;
-    const markerEnd=cameraX+W+160;
+    ctx.save();ctx.translate(ox,oy);ctx.scale(scale,scale);ctx.save();ctx.translate(-cameraX,0);
+    const markerStart=Math.floor((cameraX-120)/160)*160,markerEnd=cameraX+W+160;
     for(let x=markerStart;x<markerEnd;x+=160){
-      ctx.fillStyle='rgba(255,255,255,.10)';
-      ctx.fillRect(x,0,1,world.floorY);
-      ctx.fillStyle='rgba(255,255,255,.20)';
-      ctx.fillRect(x-2,world.floorY-7,5,7);
-      ctx.fillStyle='rgba(255,255,255,.22)';
-      ctx.beginPath();ctx.arc(x,world.floorY+22,2,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle='rgba(255,255,255,.10)';ctx.fillRect(x,0,1,world.floorY);
+      ctx.fillStyle='rgba(255,255,255,.20)';ctx.fillRect(x-2,world.floorY-7,5,7);
+      ctx.fillStyle='rgba(255,255,255,.22)';ctx.beginPath();ctx.arc(x,world.floorY+22,2,0,Math.PI*2);ctx.fill();
     }
-    // Infinite-looking single platform.
     ctx.fillStyle='#171717';ctx.fillRect(-100000,world.floorY,200000,200);
     ctx.fillStyle='#f0f0f0';ctx.fillRect(-100000,world.floorY,200000,2);
-    // Slope: a solid ramp rising from left to right.
-    ctx.fillStyle='#242424';
-    ctx.beginPath();ctx.moveTo(slope.x,slope.y+slope.h);ctx.lineTo(slope.x+slope.w,slope.y);ctx.lineTo(slope.x+slope.w,slope.y+slope.h);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#242424';ctx.beginPath();ctx.moveTo(slope.x,slope.y+slope.h);ctx.lineTo(slope.x+slope.w,slope.y);ctx.lineTo(slope.x+slope.w,slope.y+slope.h);ctx.closePath();ctx.fill();
     ctx.strokeStyle='rgba(255,255,255,.8)';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(slope.x,slope.y+slope.h);ctx.lineTo(slope.x+slope.w,slope.y);ctx.stroke();
-    // Spike trap, outlined for visibility.
     ctx.fillStyle='#fff';ctx.strokeStyle='#fff';ctx.lineWidth=1.5;
-    const spikeCount=4, spikeWidth=spikeTrap.w/spikeCount;
-    for(let i=0;i<spikeCount;i++){
-      const sx=spikeTrap.x+i*spikeWidth;
-      ctx.beginPath();ctx.moveTo(sx,world.floorY);ctx.lineTo(sx+spikeWidth/2,spikeTrap.y);ctx.lineTo(sx+spikeWidth,world.floorY);ctx.closePath();ctx.fill();
-    }
-    // Anchored block and wall.
+    const spikeCount=4,spikeWidth=spikeTrap.w/spikeCount;
+    for(let i=0;i<spikeCount;i++){const sx=spikeTrap.x+i*spikeWidth;ctx.beginPath();ctx.moveTo(sx,world.floorY);ctx.lineTo(sx+spikeWidth/2,spikeTrap.y);ctx.lineTo(sx+spikeWidth,world.floorY);ctx.closePath();ctx.fill();}
     ctx.fillStyle='#333';ctx.fillRect(anchoredSolids[0].x,anchoredSolids[0].y,anchoredSolids[0].w,anchoredSolids[0].h);
-    ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.strokeRect(anchoredSolids[0].x,anchoredSolids[0].y,anchoredSolids[0].w,anchoredSolids[0].h);
+    ctx.strokeStyle='#fff';ctx.strokeRect(anchoredSolids[0].x,anchoredSolids[0].y,anchoredSolids[0].w,anchoredSolids[0].h);
     ctx.fillStyle='#202020';ctx.fillRect(anchoredSolids[1].x,anchoredSolids[1].y,anchoredSolids[1].w,anchoredSolids[1].h);
     ctx.strokeStyle='rgba(255,255,255,.8)';ctx.strokeRect(anchoredSolids[1].x,anchoredSolids[1].y,anchoredSolids[1].w,anchoredSolids[1].h);
-    // Four loose blocks.
-    for(const block of looseBlocks){
-      ctx.fillStyle='#bdbdbd';ctx.fillRect(block.x,block.y,block.w,block.h);
-      ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.strokeRect(block.x+.75,block.y+.75,block.w-1.5,block.h-1.5);
+    for(const block of looseBlocks){ctx.fillStyle='#bdbdbd';ctx.fillRect(block.x,block.y,block.w,block.h);ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.strokeRect(block.x+.75,block.y+.75,block.w-1.5,block.h-1.5);}
+    const flashing=player.invuln>0&&Math.floor(performance.now()/70)%2===0;
+    if(!flashing){
+      ctx.save();
+      if(player.angle){
+        const contactX=player.x+player.w/2;
+        const contactY=groundYAt(contactX);
+        const downX=-Math.sin(player.angle),downY=Math.cos(player.angle);
+        ctx.translate(contactX-downX*player.h/2,contactY-downY*player.h/2);
+      }else ctx.translate(player.x+player.w/2,player.y+player.h/2);
+      ctx.rotate(player.angle);ctx.fillStyle='#fff';ctx.fillRect(-player.w/2,-player.h/2,player.w,player.h);ctx.restore();
     }
-    // Player avatar: plain white cube.
-    const flashing=player.invuln>0 && Math.floor(performance.now()/70)%2===0;
-    if(!flashing){ctx.fillStyle='#fff';ctx.fillRect(player.x,player.y,player.w,player.h);}
-    // Ball.
     if(ball){ctx.beginPath();ctx.arc(ball.x,ball.y,ball.r,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();}
     ctx.restore();ctx.restore();
   }
-  function frame(t) {
-    const now=t/1000;
-    const dt=Math.min((t-last)/1000||0,1/30); last=t;
-    update(dt,now); draw(); requestAnimationFrame(frame);
-  }
-  // Desktop controls: arrow keys move the player, Space/ArrowUp jumps,
-  // and IJKL + U/O/N/M steer the ball. These mappings never overlap.
+
+  function frame(t){const now=t/1000;const dt=Math.min((t-last)/1000||0,1/30);last=t;update(dt,now);draw();requestAnimationFrame(frame);}
   const keys={};
-  const ballKeys={
-    u:'bNW', i:'bN', o:'bNE', j:'bW', l:'bE', n:'bSW', k:'bS', m:'bSE'
-  };
+  const ballKeys={u:'bNW',i:'bN',o:'bNE',j:'bW',l:'bE',n:'bSW',k:'bS',m:'bSE'};
   window.addEventListener('keydown',e=>{
     const key=e.key.toLowerCase();
-    if(['arrowleft','arrowright','arrowup','arrowdown',' '].includes(key) || ballKeys[key]) e.preventDefault();
+    if(['arrowleft','arrowright','arrowup','arrowdown',' '].includes(key)||ballKeys[key]) e.preventDefault();
     if(key==='arrowleft') moveLeft=true;
     if(key==='arrowright') moveRight=true;
-    if((key===' ' || key==='arrowup') && !keys[key]) {jumpQueued=true;jumpHeld=true;}
-    if(ballKeys[key] && !keys[key]) setBallDirection(directions[ballKeys[key]]);
-    if(key==='r' && !keys.r){ball=null;updateStatus();}
+    if((key===' '||key==='arrowup')&&!keys[key]){jumpHeld=true;jumpBuffer=.22;}
+    if(ballKeys[key]&&!keys[key]) setBallDirection(directions[ballKeys[key]]);
+    if(key==='r'&&!keys.r){ball=null;updateStatus();}
     keys[key]=true;
   });
   window.addEventListener('keyup',e=>{
     const key=e.key.toLowerCase();
     if(key==='arrowleft') moveLeft=false;
     if(key==='arrowright') moveRight=false;
-    if(key===' ' || key==='arrowup') jumpHeld=false;
+    if(key===' '||key==='arrowup') jumpHeld=false;
     keys[key]=false;
   });
   window.addEventListener('blur',()=>{
-    moveLeft=false; moveRight=false; jumpHeld=false;
+    moveLeft=false;moveRight=false;jumpHeld=false;jumpBuffer=0;
     Object.keys(keys).forEach(key=>keys[key]=false);
+  });
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden){moveLeft=false;moveRight=false;jumpHeld=false;jumpBuffer=0;}
   });
   document.addEventListener('contextmenu',e=>e.preventDefault());
   document.addEventListener('selectstart',e=>e.preventDefault());
@@ -617,15 +670,10 @@
   document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false});
   document.addEventListener('gesturechange',e=>e.preventDefault(),{passive:false});
   document.addEventListener('gestureend',e=>e.preventDefault(),{passive:false});
-  document.querySelectorAll('.control').forEach(el=>{
-    el.addEventListener('dblclick',e=>e.preventDefault());
-    el.addEventListener('selectstart',e=>e.preventDefault());
-    el.addEventListener('dragstart',e=>e.preventDefault());
-    el.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
-    el.addEventListener('touchend',e=>e.preventDefault(),{passive:false});
-  });
-  reset(); requestAnimationFrame(frame);
+  document.querySelectorAll('.control').forEach(el=>el.addEventListener('dblclick',e=>e.preventDefault()));
+  reset();requestAnimationFrame(frame);
 })();
+
 </script>
 </body>
 </html>
