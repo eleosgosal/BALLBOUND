@@ -15,14 +15,9 @@
   .control:focus, .control:focus-visible { outline:none; }
   html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; color:white; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; touch-action:none; }
   #game { position:fixed; inset:0; width:100%; height:100%; display:block; background:#000; }
-  #rotateNotice { position:fixed; inset:0; z-index:10; display:none; place-items:center; padding:28px; background:#050505; color:#fff; text-align:center; }
-  #rotateNotice .notice-card { max-width:320px; }
-  #rotateNotice .rotate-icon { font-size:42px; line-height:1; margin-bottom:18px; opacity:.9; }
-  #rotateNotice h1 { margin:0 0 10px; font-size:20px; font-weight:600; }
-  #rotateNotice p { margin:0; color:rgba(255,255,255,.62); font-size:13px; line-height:1.5; }
-  @media (orientation:portrait) { #rotateNotice { display:grid; } #game, #hud, #controls { visibility:hidden; } }
   #hud { position:fixed; inset:0; pointer-events:none; }
-  #health { position:absolute; top:max(14px, env(safe-area-inset-top)); left:16px; display:flex; gap:9px; align-items:center; color:rgba(255,255,255,.82); font-size:11px; letter-spacing:.08em; }
+  #version { position:absolute; top:max(9px, env(safe-area-inset-top)); left:16px; color:rgba(255,255,255,.48); font-size:10px; font-weight:600; letter-spacing:.08em; font-variant-numeric:tabular-nums; }
+  #health { position:absolute; top:max(27px, calc(env(safe-area-inset-top) + 18px)); left:16px; display:flex; gap:9px; align-items:center; color:rgba(255,255,255,.82); font-size:11px; letter-spacing:.08em; }
   #healthLabel { font-weight:650; }
   #healthTrack { width:150px; height:9px; overflow:hidden; border:1px solid rgba(255,255,255,.72); border-radius:99px; background:rgba(255,255,255,.12); }
   #healthFill { width:100%; height:100%; border-radius:inherit; background:#fff; transition:width .16s ease; }
@@ -79,8 +74,8 @@
 </head>
 <body>
 <canvas id="game" aria-label="Platform game"></canvas>
-<div id="rotateNotice" role="status"><div class="notice-card"><div class="rotate-icon" aria-hidden="true">↻</div><h1>Rotate your device</h1><p>Ballbound is designed to be played in landscape mode. Turn your phone sideways to continue.</p></div></div>
 <div id="hud">
+  <div id="version" aria-label="Game version">v1</div>
   <div id="health" role="status" aria-label="Player health">
     <span id="healthLabel">HP</span>
     <div id="healthTrack" role="progressbar" aria-label="Health" aria-valuemin="0" aria-valuemax="50" aria-valuenow="50"><div id="healthFill"></div></div>
@@ -145,16 +140,9 @@
     bW:[-1,0], bE:[1,0], bSW:[-Math.SQRT1_2,Math.SQRT1_2], bS:[0,1], bSE:[Math.SQRT1_2,Math.SQRT1_2]
   };
 
-  function isPortrait() {
-    return window.matchMedia('(orientation: portrait)').matches || window.innerHeight > window.innerWidth;
-  }
   function resize() {
     const rect = canvas.getBoundingClientRect();
     dpr = Math.min(window.devicePixelRatio || 1, 2);
-    if (isPortrait()) {
-      canvas.width = 1; canvas.height = 1; scale = 1; ox = 0; oy = 0;
-      return;
-    }
     canvas.width = Math.max(1, Math.round(rect.width*dpr));
     canvas.height = Math.max(1, Math.round(rect.height*dpr));
     scale = Math.min(rect.width/W, rect.height/H);
@@ -302,13 +290,64 @@
     visiting.delete(block);
     return true;
   }
-  function pushBlockChain(block,dx,dy,velocityX=0,velocityY=0) {
+  function pushBlockChain(block,dx,dy,velocityX=0,velocityY=0,options={}) {
     const plans = new Map();
     if (!planBlockChain(block,dx,dy,plans,new Set())) return false;
+
+    // When a moving block reaches the player, move the player by the same
+    // displacement. If a wall, terrain, or another block prevents that move,
+    // reject the entire block push so no block can pass into the player.
+    let playerTarget = null;
+    if (options.pushPlayer) {
+      const collidingTargets = [...plans.values()].filter(target => rectsOverlap(target,player));
+      if (collidingTargets.length) {
+        let px=player.x+dx, py=player.y+dy;
+        // Add the penetration depth to the block's travel so the block and
+        // player finish touching rather than preserving their overlap.
+        if(dx>0) for(const target of collidingTargets) px=Math.max(px,target.x+target.w+.1);
+        if(dx<0) for(const target of collidingTargets) px=Math.min(px,target.x-player.w-.1);
+        if(dy>0) for(const target of collidingTargets) py=Math.max(py,target.y+target.h+.1);
+        if(dy<0) for(const target of collidingTargets) py=Math.min(py,target.y-player.h-.1);
+
+        const wasGrounded=player.grounded;
+        const oldGroundGap=groundYAt(player.x+player.w/2)-(player.y+player.h);
+        if(wasGrounded && Math.abs(oldGroundGap)<8 && Math.abs(dy)<0.0001) {
+          const newSurface=groundYAt(px+player.w/2);
+          const requiredRise=(player.y+player.h)-newSurface;
+          if(requiredRise<=Math.abs(px-player.x)+1 && requiredRise>=-2) py=newSurface-player.h;
+          else if(requiredRise>Math.abs(px-player.x)+1) return false;
+        }
+
+        // Sweep the player's pushed position. This prevents a block from
+        // shoving the player through a wall or another block in one frame.
+        const distance=Math.hypot(px-player.x,py-player.y);
+        const steps=Math.max(1,Math.ceil(distance/1.5));
+        for(let i=1;i<=steps;i++) {
+          const t=i/steps;
+          const candidate={x:player.x+(px-player.x)*t,y:player.y+(py-player.y)*t,w:player.w,h:player.h};
+          if(anchoredSolids.some(s=>rectsOverlap(candidate,s))) return false;
+          const terrain=groundYAt(candidate.x+candidate.w/2);
+          if(candidate.y+candidate.h>terrain+0.5) return false;
+          for(const loose of looseBlocks) {
+            if(plans.has(loose)) continue; // planned blocks move with this push
+            if(rectsOverlap(candidate,loose)) return false;
+          }
+        }
+        const finalPlayer={x:px,y:py,w:player.w,h:player.h};
+        for(const target of plans.values()) if(rectsOverlap(finalPlayer,target)) return false;
+        for(const loose of looseBlocks) if(!plans.has(loose) && rectsOverlap(finalPlayer,loose)) return false;
+        playerTarget={x:px,y:py};
+      }
+    }
+
     for (const [item,target] of plans) {
       item.x = target.x; item.y = target.y;
       if (velocityX) item.vx = velocityX;
       if (velocityY) item.vy = velocityY;
+    }
+    if(playerTarget) {
+      player.x=playerTarget.x; player.y=playerTarget.y;
+      if(Math.abs(dy)>0.0001) { player.grounded=false; player.vy=dy*60; }
     }
     return true;
   }
@@ -493,6 +532,12 @@
   function blockSupportY(block) {
     let support=groundYAt(block.x+block.w/2);
     const feet=block.y+block.h;
+    // A falling loose block can land on the player's head. Treat the player's
+    // top as a support surface only when the player is below/inside the block,
+    // never when the player is standing on top of the block.
+    const overlapsPlayerX=block.x+block.w>player.x && block.x<player.x+player.w;
+    const playerIsBelowBlock=feet<=player.y+1.5 && player.y<support;
+    if(overlapsPlayerX && playerIsBelowBlock) support=player.y;
     for(const solid of anchoredSolids){
       if(block.x+block.w>solid.x && block.x<solid.x+solid.w && solid.y>=feet-2 && solid.y<support) support=solid.y;
     }
@@ -509,12 +554,14 @@
       if(!movedHorizontally.has(block)&&Math.abs(block.vx)>.1){
         const before=looseBlocks.map(b=>[b,b.x,b.y]);
         const dx=block.vx*dt;
-        if(pushBlockChain(block,dx,0,0,0)){
+        if(pushBlockChain(block,dx,0,0,0,{pushPlayer:true})){
           for(const [item,x,y] of before) if(Math.abs(item.x-x)>.0001||Math.abs(item.y-y)>.0001) movedHorizontally.add(item);
         } else block.vx=0;
       }
       block.vx*=Math.exp(-7*dt);
       const oldBottom=block.y+block.h;
+      const wasAbovePlayer=oldBottom<=player.y+1.5;
+      const overlapsPlayerX=block.x+block.w>player.x && block.x<player.x+player.w;
       let nextY=block.y+block.vy*dt;
       const support=blockSupportY(block);
       if(block.vy>=0 && oldBottom<=support+1.5 && nextY+block.h>=support){
@@ -527,24 +574,43 @@
         }
       }
       block.y=nextY;
+      // Swept landing correction: only a block that was above the player's
+      // head can land on it; side-by-side floor contact is not a top landing.
+      if(overlapsPlayerX && wasAbovePlayer && block.vy>=0 && nextY+block.h>=player.y) {
+        block.y=player.y-block.h;
+        block.vy=0;
+      }
       const centerX=block.x+block.w/2;
       const restingOnSlope=onSlopeX(centerX) && Math.abs(block.y+block.h-groundYAt(centerX))<3.5 && Math.abs(block.vy)<2;
       block.angle=restingOnSlope?slopeAngle:0;
     }
   }
 
-  function collideBallWithBlocks() {
+  function collideBallWithBlocks(previousX,previousY) {
     for(const block of looseBlocks){
       const nearestX=clamp(ball.x,block.x,block.x+block.w);
       const nearestY=clamp(ball.y,block.y,block.y+block.h);
       const dx=ball.x-nearestX,dy=ball.y-nearestY;
       if(dx*dx+dy*dy>=ball.r*ball.r) continue;
+
+      const overlapsBlockWidth=ball.x+ball.r>block.x && ball.x-ball.r<block.x+block.w;
+      const struckTop=ball.vy>0 && overlapsBlockWidth &&
+        previousY+ball.r<=block.y+1.5 && ball.y+ball.r>=block.y;
+      if(struckTop) {
+        // A falling ball has little leverage against a block from above:
+        // separate it and reflect upward without moving the block.
+        ball.y=block.y-ball.r-.1;
+        ball.vy=-Math.abs(ball.vy);
+        ball.rider=false;
+        continue;
+      }
+
       const overlapX=ball.r-Math.abs(dx),overlapY=ball.r-Math.abs(dy);
       const hitX=overlapX<=overlapY;
       const direction=hitX?Math.sign(ball.vx||dx||1):Math.sign(ball.vy||dy||1);
       const amount=(hitX?overlapX:overlapY)+1;
       const moved=pushBlockChain(block,hitX?direction*amount:0,hitX?0:direction*amount,
-        hitX?ball.vx*.82:0,hitX?0:ball.vy*.82);
+        hitX?ball.vx*.82:0,hitX?0:ball.vy*.82,{pushPlayer:true});
       if(!moved){
         if(hitX){ball.x=direction>0?block.x-ball.r-.1:block.x+block.w+ball.r+.1;ball.vx=-ball.vx;}
         else {ball.y=direction>0?block.y-ball.r-.1:block.y+block.h+ball.r+.1;ball.vy=-ball.vy;}
@@ -563,23 +629,36 @@
   document.getElementById('restart').addEventListener('click',reset);
 
   function update(dt,now) {
-    if(overlay.classList.contains('show')||isPortrait()) return;
+    if(overlay.classList.contains('show')) return;
     const previousPlayerX=player.x;
     const previousPlayerY=player.y;
     const previousPlayerBottom=previousPlayerY+player.h;
-    if(player.grounded) coyoteTime=.14; else coyoteTime=Math.max(0,coyoteTime-dt);
+    // Reconcile tiny contact gaps at the beginning of the frame. This is
+    // especially important while descending a slope, where rounding can make
+    // grounded flicker for one frame and cancel held-to-auto-jump input.
+    const standingOnBall=Boolean(ball&&ball.rider&&playerSupportedByBall(ball));
+    if(!standingOnBall && player.vy>=-1) {
+      const supportNow=surfaceBelowPlayer(player.x,player.y+player.h);
+      const gapNow=supportNow-(player.y+player.h);
+      if(gapNow>=-1.5 && gapNow<=3) {
+        player.y=supportNow-player.h; player.vy=0; player.grounded=true; jumpsUsed=0;
+      }
+    }
+    if(player.grounded) coyoteTime=.16; else coyoteTime=Math.max(0,coyoteTime-dt);
 
-    // A short input buffer prevents brief taps from being lost between frames.
-    if(jumpHeld&&player.grounded&&jumpsUsed===0) jumpBuffer=Math.max(jumpBuffer,.05);
+    // Held jump is re-armed whenever stable ground contact is detected,
+    // including on slopes and on top of loose blocks.
+    if(jumpHeld && (player.grounded || coyoteTime>0) && jumpsUsed===0) jumpBuffer=Math.max(jumpBuffer,.08);
     let jumpedThisFrame=false;
     if(jumpBuffer>0&&jumpsUsed<2&&(player.grounded||coyoteTime>0||jumpsUsed===1)){
       const launchingFromSlope=jumpsUsed===0 && playerOnSlope();
+      const jumpPower=jumpsUsed===0?JUMP_SPEED:JUMP_SPEED*.75;
       if(launchingFromSlope){
         // Launch along the platform's outward normal (the cube's local up direction).
-        player.vy=-Math.cos(slopeAngle)*JUMP_SPEED;
-        player.airMomentumX=Math.sin(slopeAngle)*JUMP_SPEED;
+        player.vy=-Math.cos(slopeAngle)*jumpPower;
+        player.airMomentumX=Math.sin(slopeAngle)*jumpPower;
       } else {
-        player.vy=-JUMP_SPEED;
+        player.vy=-jumpPower;
         if(jumpsUsed===0) player.airMomentumX=0;
       }
       player.grounded=false;jumpsUsed++;jumpBuffer=0;coyoteTime=0;jumpedThisFrame=true;
@@ -613,7 +692,7 @@
           else{ball.y=nearestY+Math.sign(dy||-ball.vy)*ball.r;ball.vy=-ball.vy;}
         }
       }
-      collideBallWithBlocks();
+      collideBallWithBlocks(oldX,oldY);
       const touchedAtImpact=circleTouchesPlayer(ball.x,ball.y,ball.r);
       let riderCarried=false;
       if(wasRider&&!jumpedThisFrame){
@@ -653,7 +732,6 @@
   }
 
   function draw() {
-    if(isPortrait()) return;
     const rect=canvas.getBoundingClientRect();
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);
     ctx.fillStyle='#000';ctx.fillRect(0,0,rect.width,rect.height);
