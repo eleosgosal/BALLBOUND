@@ -15,6 +15,12 @@
   .control:focus, .control:focus-visible { outline:none; }
   html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; color:white; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; touch-action:none; }
   #game { position:fixed; inset:0; width:100%; height:100%; display:block; background:#000; }
+  #rotateNotice { position:fixed; inset:0; z-index:10; display:none; place-items:center; padding:28px; background:#050505; color:#fff; text-align:center; }
+  #rotateNotice .notice-card { max-width:320px; }
+  #rotateNotice .rotate-icon { font-size:42px; line-height:1; margin-bottom:18px; opacity:.9; }
+  #rotateNotice h1 { margin:0 0 10px; font-size:20px; font-weight:600; }
+  #rotateNotice p { margin:0; color:rgba(255,255,255,.62); font-size:13px; line-height:1.5; }
+  @media (orientation:portrait) { #rotateNotice { display:grid; } #hud, #controls { visibility:hidden; } }
   #hud { position:fixed; inset:0; pointer-events:none; }
   #health { position:absolute; top:max(14px, env(safe-area-inset-top)); left:16px; display:flex; gap:9px; align-items:center; color:rgba(255,255,255,.82); font-size:11px; letter-spacing:.08em; }
   #healthLabel { font-weight:650; }
@@ -71,6 +77,7 @@
 </head>
 <body>
 <canvas id="game" aria-label="Platform game"></canvas>
+<div id="rotateNotice" role="status"><div class="notice-card"><div class="rotate-icon" aria-hidden="true">↻</div><h1>Rotate your device</h1><p>Ballbound is designed to be played in landscape mode. Turn your phone sideways to continue.</p></div></div>
 <div id="hud">
   <div id="health" role="status" aria-label="Player health">
     <span id="healthLabel">HP</span>
@@ -239,8 +246,14 @@
     // platform surface can never avoid the matching damage hitbox.
     return dx*dx+dy*dy <= radius*radius+0.01;
   }
+  function circleOverlapsPlayerAt(x,y) {
+    const nx=clamp(x,player.x,player.x+player.w);
+    const ny=clamp(y,player.y,player.y+player.h);
+    const dx=x-nx, dy=y-ny;
+    return dx*dx+dy*dy < ball.r*ball.r-0.01;
+  }
   function update(dt,now) {
-    if(overlay.classList.contains('show')) return;
+    if(overlay.classList.contains('show') || window.matchMedia('(orientation: portrait)').matches) return;
     const previousPlayerX=player.x;
     const previousPlayerY=player.y;
     const previousPlayerBottom=previousPlayerY+player.h;
@@ -291,32 +304,45 @@
 
       const currentBottom=player.y+player.h;
       const topSurface=circleTopAtPlayer(ball.x,ball.y,player.x,player.w,ball.r);
-      const canStandOnTop = !jumpedThisFrame && topSurface!==null &&
-        player.y<ball.y && currentBottom>=topSurface-1 && currentBottom<=ball.y+1;
+      // Only allow a platform landing when the player's feet actually cross
+      // the upper surface from above. A descending ball cannot teleport the
+      // player onto its top when they run or jump into its side/bottom.
+      const previousBottom=previousPlayerY+player.h;
+      const previousTopSurface=circleTopAtPlayer(oldX,oldY,previousPlayerX,player.w,ball.r);
+      const crossedTopFromAbove = !jumpedThisFrame && ball.vy<=0 &&
+        topSurface!==null && previousTopSurface!==null &&
+        previousBottom<=previousTopSurface+2 && currentBottom>=topSurface-1 &&
+        player.vy>=0;
 
-      if(canStandOnTop){
-        // The platform surface is the actual upper arc of the same circle
-        // used by the damage test, not a wider rectangular approximation.
+      if(crossedTopFromAbove){
         player.y=topSurface-player.h;
         player.vy=0;
         player.grounded=true;
         ball.rider=true;
-      } else {
-        // Resolve horizontal impacts by moving the player to the leading
-        // edge of the circle. The ball's velocity is never altered by players.
-        const nearestY=clamp(ball.y,player.y,player.y+player.h);
-        const verticalOffset=ball.y-nearestY;
-        const verticalDistance=Math.abs(verticalOffset);
-        if(verticalDistance<ball.r && Math.abs(ball.vx)>0.001){
-          const horizontalReach=Math.sqrt(Math.max(0,ball.r*ball.r-verticalDistance*verticalDistance));
-          const playerCenter=player.x+player.w/2;
-          if(ball.vx>0 && ball.x<=playerCenter){
-            const pushedX=ball.x+horizontalReach;
-            if(pushedX>player.x) player.x=pushedX;
-          } else if(ball.vx<0 && ball.x>=playerCenter){
-            const pushedRight=ball.x-horizontalReach;
-            if(pushedRight<player.x+player.w) player.x=pushedRight-player.w;
+      } else if(circleOverlapsPlayerAt(ball.x,ball.y)) {
+        // A downward-moving ball is a solid obstacle: restore the player's
+        // attempted movement rather than snapping them onto the platform.
+        // Side impacts from a horizontally travelling ball push the player.
+        if(ball.vy>0){
+          player.x=previousPlayerX;
+          player.y=previousPlayerY;
+          player.vy=0;
+          player.grounded=false;
+        } else if(Math.abs(ball.vx)>0.001){
+          const nearestY=clamp(ball.y,player.y,player.y+player.h);
+          const offsetY=ball.y-nearestY;
+          const reach=Math.sqrt(Math.max(0,ball.r*ball.r-offsetY*offsetY));
+          if(ball.vx>0 && oldX<=previousPlayerX+player.w/2){
+            player.x=Math.max(player.x,ball.x+reach);
+          } else if(ball.vx<0 && oldX>=previousPlayerX+player.w/2){
+            player.x=Math.min(player.x,ball.x-reach-player.w);
           }
+        } else {
+          // For a vertical upward impact from below, block the player's
+          // attempted movement instead of treating the ball as a platform.
+          player.x=previousPlayerX;
+          player.y=previousPlayerY;
+          player.vy=0;
         }
       }
 
@@ -339,6 +365,17 @@
     ctx.save();
     ctx.translate(ox,oy);ctx.scale(scale,scale);
     ctx.save();ctx.translate(-cameraX,0);
+    // Subtle repeating world markers make horizontal movement visible.
+    const markerStart=Math.floor((cameraX-120)/160)*160;
+    const markerEnd=cameraX+W+160;
+    for(let x=markerStart;x<markerEnd;x+=160){
+      ctx.fillStyle='rgba(255,255,255,.10)';
+      ctx.fillRect(x,0,1,world.floorY);
+      ctx.fillStyle='rgba(255,255,255,.20)';
+      ctx.fillRect(x-2,world.floorY-7,5,7);
+      ctx.fillStyle='rgba(255,255,255,.22)';
+      ctx.beginPath();ctx.arc(x,world.floorY+22,2,0,Math.PI*2);ctx.fill();
+    }
     // Infinite-looking single platform.
     ctx.fillStyle='#171717';ctx.fillRect(-100000,world.floorY,200000,200);
     ctx.fillStyle='#f0f0f0';ctx.fillRect(-100000,world.floorY,200000,2);
