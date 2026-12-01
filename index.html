@@ -14,8 +14,9 @@
   button span { pointer-events:none; }
   .control:focus, .control:focus-visible { outline:none; }
   html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; color:white; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; touch-action:none; }
-  #game { position:fixed; inset:0; width:100%; height:100%; display:block; background:#000; }
-  #hud { position:fixed; inset:0; pointer-events:none; }
+  #stage { position:fixed; width:min(100vw,177.7778vh); height:min(100vh,56.25vw); left:50%; top:50%; transform:translate(-50%,-50%); overflow:hidden; background:#000; }
+  #game { position:absolute; inset:0; width:100%; height:100%; display:block; background:#000; }
+  #hud { position:absolute; inset:0; pointer-events:none; }
   #version { position:absolute; top:max(9px, env(safe-area-inset-top)); left:16px; color:rgba(255,255,255,.48); font-size:10px; font-weight:600; letter-spacing:.08em; font-variant-numeric:tabular-nums; }
   #health { position:absolute; top:max(27px, calc(env(safe-area-inset-top) + 18px)); left:16px; display:flex; gap:9px; align-items:center; color:rgba(255,255,255,.82); font-size:11px; letter-spacing:.08em; }
   #healthLabel { font-weight:650; }
@@ -26,10 +27,9 @@
   #pauseButton { position:absolute; top:max(9px, env(safe-area-inset-top)); right:12px; width:34px; height:34px; border:1px solid rgba(255,255,255,.72); border-radius:50%; color:#fff; background:rgba(12,12,12,.65); display:grid; place-items:center; font:600 14px/1 ui-sans-serif,system-ui,sans-serif; pointer-events:auto; touch-action:manipulation; cursor:pointer; backdrop-filter:blur(5px); }
   #pauseButton:active { background:rgba(255,255,255,.25); transform:scale(.96); }
   @keyframes blocked-shake { 0%,100%{transform:translateX(0)} 20%{transform:translateX(-4px)} 40%{transform:translateX(4px)} 60%{transform:translateX(-3px)} 80%{transform:translateX(3px)} }
-  body.portrait-locked #hud, body.portrait-locked #pauseButton, body.portrait-locked #controls, body.portrait-locked #overlay, body.portrait-locked #pauseOverlay { display:none !important; }
   #status .ball-icon { width:13px; height:13px; border-radius:50%; background:#fff; box-shadow:0 0 8px rgba(255,255,255,.18); transition:all .16s ease; }
   #status.active .ball-icon { background:transparent; border:2px solid #fff; box-shadow:0 0 0 4px rgba(255,255,255,.15), 0 0 13px rgba(255,255,255,.6); }
-  #controls { position:fixed; inset:0; pointer-events:none; }
+  #controls { position:absolute; inset:0; pointer-events:none; }
   .cluster { position:absolute; bottom: max(20px, env(safe-area-inset-bottom)); display:grid; pointer-events:auto; touch-action:none; }
   #move { left:max(18px, env(safe-area-inset-left)); grid-template-columns:repeat(2,58px); gap:9px; align-items:center; }
   #ballpad { right:max(18px, env(safe-area-inset-right)); grid-template-columns:48px repeat(3,48px); grid-template-rows:repeat(3,48px); gap:5px; align-items:center; justify-items:center; }
@@ -51,9 +51,9 @@
   #bSW { grid-column:2; grid-row:3 } #bS { grid-column:3; grid-row:3 } #bSE { grid-column:4; grid-row:3 }
   #moveLeft { grid-column:1; grid-row:1 } #moveRight { grid-column:2; grid-row:1 }
   #hint { position:absolute; left:50%; bottom: max(24px, env(safe-area-inset-bottom)); transform:translateX(-50%); color:rgba(255,255,255,.32); font-size:10px; letter-spacing:.08em; text-align:center; white-space:nowrap; pointer-events:none; }
-  #overlay { position:fixed; inset:0; display:none; place-items:center; background:rgba(0,0,0,.72); z-index:5; }
+  #overlay { position:absolute; inset:0; display:none; place-items:center; background:rgba(0,0,0,.72); z-index:5; }
   #overlay.show { display:grid; }
-  #pauseOverlay { position:fixed; inset:0; display:none; place-items:center; background:rgba(0,0,0,.78); z-index:8; }
+  #pauseOverlay { position:absolute; inset:0; display:none; place-items:center; background:rgba(0,0,0,.78); z-index:8; }
   #pauseOverlay.show { display:grid; }
   #pausePanel { width:min(290px,calc(100vw - 40px)); border:1px solid rgba(255,255,255,.42); padding:24px; background:#080808; text-align:center; }
   #pausePanel h1 { margin:0 0 20px; font-size:22px; font-weight:500; letter-spacing:.04em; }
@@ -84,9 +84,10 @@
 </style>
 </head>
 <body>
+<div id="stage">
 <canvas id="game" aria-label="Platform game"></canvas>
 <div id="hud">
-  <div id="version" aria-label="Game version">v2</div>
+  <div id="version" aria-label="Game version">v3</div>
   <div id="health" role="status" aria-label="Player health">
     <span id="healthLabel">HP</span>
     <div id="healthTrack" role="progressbar" aria-label="Health" aria-valuemin="0" aria-valuemax="50" aria-valuenow="50"><div id="healthFill"></div></div>
@@ -129,6 +130,7 @@
     <button class="menu-button" id="quitButton" type="button">Quit</button>
   </div>
 </div>
+</div>
 <script>
 (() => {
   const canvas = document.getElementById('game');
@@ -144,7 +146,6 @@
   const W = 960, H = 540;
   let dpr = 1, scale = 1, ox = 0, oy = 0;
   let last = 0, cameraX = 0, gameTime = 0, paused = false;
-  let landscapeReady = window.innerWidth > window.innerHeight;
   const world = { floorY: 430 };
   const MAX_HEALTH = 50;
   const BALL_DAMAGE = 10;
@@ -173,27 +174,7 @@
     ox = (rect.width-W*scale)/2;
     oy = (rect.height-H*scale)/2;
   }
-  function drawBlackScreen() {
-    const rect=canvas.getBoundingClientRect();
-    ctx.setTransform(dpr,0,0,dpr,0,0);
-    ctx.clearRect(0,0,rect.width,rect.height);
-    ctx.fillStyle='#000';ctx.fillRect(0,0,rect.width,rect.height);
-  }
-  function syncOrientation() {
-    const nextLandscape = window.innerWidth > window.innerHeight;
-    if (nextLandscape !== landscapeReady) {
-      moveLeft = false; moveRight = false; jumpHeld = false; jumpBuffer = 0;
-      Object.keys(keys).forEach(key => keys[key] = false);
-      document.querySelectorAll('.control.active').forEach(el => el.classList.remove('active'));
-    }
-    landscapeReady = nextLandscape;
-    document.body.classList.toggle('portrait-locked', !landscapeReady);
-    if (!landscapeReady) drawBlackScreen();
-  }
   window.addEventListener('resize', resize);
-  window.addEventListener('resize', syncOrientation);
-  window.addEventListener('orientationchange', () => requestAnimationFrame(() => { resize(); syncOrientation(); }));
-  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { resize(); syncOrientation(); });
   resize();
 
   function bindPress(id, onDown, onUp) {
@@ -202,7 +183,7 @@
     el.addEventListener('focus', () => el.blur());
     const down = e => {
       e.preventDefault(); e.stopPropagation();
-      if (paused || !landscapeReady || overlay.classList.contains('show')) return;
+      if (paused || overlay.classList.contains('show')) return;
       if (pointers.has(e.pointerId)) return;
       pointers.add(e.pointerId);
       try { el.setPointerCapture(e.pointerId); } catch (_) {}
@@ -245,7 +226,7 @@
     return false;
   }
   function setBallDirection(dir, sourceId=null) {
-    if (paused || !landscapeReady) return false;
+    if (paused) return false;
     const length = Math.hypot(dir[0],dir[1]) || 1;
     const vx = dir[0]/length*BALL_SPEED, vy = dir[1]/length*BALL_SPEED;
     if (!ball) {
@@ -314,16 +295,18 @@
   // Map objects: anchored geometry blocks movement; loose blocks can be pushed.
   const anchoredSolids = [
     {x:820,y:350,w:64,h:80,type:'anchored block'},
-    {x:930,y:220,w:38,h:210,type:'wall'}
+    {x:1100,y:220,w:38,h:210,type:'wall'},
+    {x:430,y:388,w:42,h:42,type:'ground anchored block'},
+    {x:910,y:235,w:82,h:22,type:'floating anchored block'}
   ];
   const slope = {x:650,y:360,w:150,h:70};
   const slopeAngle = -Math.atan2(slope.h,slope.w);
   const spikeTrap = {x:350,y:world.floorY-30,w:58,h:30};
   const looseBlocks = [
-    {x:485,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'light',ballRider:false,ballOffsetX:0,justAttachedToBall:false},
-    {x:526,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'heavy',ballRider:false,ballOffsetX:0,justAttachedToBall:false},
-    {x:567,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'light',ballRider:false,ballOffsetX:0,justAttachedToBall:false},
-    {x:608,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'heavy',ballRider:false,ballOffsetX:0,justAttachedToBall:false}
+    {x:485,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'light',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
+    {x:526,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'heavy',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
+    {x:567,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'light',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
+    {x:608,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'heavy',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false}
   ];
   const initialLooseBlocks = looseBlocks.map(({x,y}) => ({x,y}));
 
@@ -339,7 +322,7 @@
     document.querySelectorAll('.control.active').forEach(el=>el.classList.remove('active'));
   }
   function pauseGame() {
-    if (paused || overlay.classList.contains('show') || !landscapeReady) return;
+    if (paused || overlay.classList.contains('show')) return;
     paused=true; clearInputs(); pauseOverlay.classList.add('show');
   }
   function resumeGame() {
@@ -358,10 +341,20 @@
     for(let depth=0;depth<looseBlocks.length;depth++) {
       const candidate=looseBlocks
         .filter(block=>!used.has(block) && block.x+block.w>player.x+2 && block.x<player.x+player.w-2 &&
-          Math.abs(block.y+block.h-supportY)<=3.5)
+          Math.abs(block.y+block.h-supportY)<=3.5 &&
+          // A block encountered from underneath during an upward jump is a
+          // ceiling, not cargo. Only a block already attached before takeoff
+          // may remain in the head stack while the player is rising.
+          (player.vy>=-1 || block.playerRider))
         .sort((a,b)=>b.y-a.y)[0];
       if(!candidate) break;
-      stack.push(candidate); used.add(candidate); supportY=candidate.y;
+      stack.push(candidate); used.add(candidate); candidate.playerRider=true; supportY=candidate.y;
+    }
+    // Clear stale attachment as soon as a block is no longer directly stacked.
+    for(const block of looseBlocks) {
+      if(used.has(block)) continue;
+      const horizontallyAligned=block.x+block.w>player.x+2 && block.x<player.x+player.w-2;
+      if(!horizontallyAligned || Math.abs(block.y+block.h-player.y)>5) block.playerRider=false;
     }
     return stack;
   }
@@ -551,14 +544,23 @@
       let blocked = anchoredSolids.some(s=>rectsOverlap(target,s));
       if (blocked) { player.vx=0; break; }
       let pushFailed = false;
+      const nextCenter=nextX+player.w/2;
       for (const block of looseBlocks) {
         if (rectsOverlap(target,block)) {
+          const isStandingOnThisBlock = player.grounded && currentSupportBlock===block &&
+            currentBottom <= blockTopSurfaceYAt(block,clamp(currentCenter,block.x,block.x+block.w))+5 &&
+            nextY+player.h <= blockTopSurfaceYAt(block,clamp(nextCenter,block.x,block.x+block.w))+4;
+          // Horizontal movement across the top is not a side push. Keep the
+          // supporting block stationary; only a genuine side contact pushes it.
+          if (isStandingOnThisBlock) continue;
           const velocity = Math.sign(step)*Math.max(PLAYER_SPEED*.55,Math.abs(player.vx)*.55);
           if (!pushBlockChain(block,step,0,velocity,0)) { pushFailed=true; break; }
         }
       }
       if (pushFailed) { player.vx=0; break; }
-      if (anchoredSolids.some(s=>rectsOverlap(target,s)) || looseBlocks.some(b=>rectsOverlap(target,b))) { player.vx=0; break; }
+      const stillStandingBlock = player.grounded && currentSupportBlock &&
+        currentBottom <= blockTopSurfaceYAt(currentSupportBlock,clamp(currentCenter,currentSupportBlock.x,currentSupportBlock.x+currentSupportBlock.w))+5;
+      if (anchoredSolids.some(s=>rectsOverlap(target,s)) || looseBlocks.some(b=>b!== (stillStandingBlock?currentSupportBlock:null) && rectsOverlap(target,b))) { player.vx=0; break; }
       if(!translatePlayerHeadStack(carriedStack,step,nextY-player.y)) { player.vx=0; break; }
       player.x=nextX; player.y=nextY;
       if (player.grounded && (onSlopeX(player.x+player.w/2) || currentOnSlope)) player.vy=0;
@@ -602,12 +604,23 @@
         for (const solid of [...anchoredSolids,...looseBlocks]) {
           if(currentHeadStack.has(solid)) continue;
           if (xOverlap(solid) && player.y>=solid.y+solid.h-1.5 && nextY<=solid.y+solid.h) {
-            player.y=solid.y+solid.h; player.vy=0; return;
+            player.y=solid.y+solid.h;
+            player.vy=Math.max(24,Math.abs(player.vy)*0.08);
+            player.airMomentumX=0;
+            player.grounded=false;
+            return;
           }
         }
       }
       const carriedStack=getPlayerHeadStack();
-      if(!translatePlayerHeadStack(carriedStack,0,step)) { player.vy=0; return; }
+      if(!translatePlayerHeadStack(carriedStack,0,step)) {
+        // If the carried stack hits an overhead solid while the player is
+        // rising, reverse into a fall immediately rather than freezing in place.
+        player.vy=step<0?Math.max(24,Math.abs(player.vy)*0.08):0;
+        player.airMomentumX=0;
+        player.grounded=false;
+        return;
+      }
       if (!playerCanOccupyAt(player.x,nextY,new Set(carriedStack))) {
         translatePlayerHeadStack(carriedStack,0,-step);
         player.vy=0;
@@ -872,7 +885,7 @@
     player.health=MAX_HEALTH; player.invuln=0; player.lastDamage=-Infinity; player.grounded=true; player.angle=0;
     clearInputs();coyoteTime=0;jumpsUsed=0;
     ball=null;cameraX=0;
-    looseBlocks.forEach((block,i)=>{block.x=initialLooseBlocks[i].x;block.y=initialLooseBlocks[i].y;block.vx=0;block.vy=0;block.angle=0;block.ballRider=false;block.ballOffsetX=0;block.justAttachedToBall=false;});
+    looseBlocks.forEach((block,i)=>{block.x=initialLooseBlocks[i].x;block.y=initialLooseBlocks[i].y;block.vx=0;block.vy=0;block.angle=0;block.playerRider=false;block.ballRider=false;block.ballOffsetX=0;block.justAttachedToBall=false;});
     paused=false;gameTime=0;last=0;
     overlay.classList.remove('show');pauseOverlay.classList.remove('show');updateHealth();updateStatus();
   }
@@ -1003,10 +1016,18 @@
     ctx.fillStyle='#fff';ctx.strokeStyle='#fff';ctx.lineWidth=1.5;
     const spikeCount=4,spikeWidth=spikeTrap.w/spikeCount;
     for(let i=0;i<spikeCount;i++){const sx=spikeTrap.x+i*spikeWidth;ctx.beginPath();ctx.moveTo(sx,world.floorY);ctx.lineTo(sx+spikeWidth/2,spikeTrap.y);ctx.lineTo(sx+spikeWidth,world.floorY);ctx.closePath();ctx.fill();}
-    ctx.fillStyle='#333';ctx.fillRect(anchoredSolids[0].x,anchoredSolids[0].y,anchoredSolids[0].w,anchoredSolids[0].h);
-    ctx.strokeStyle='#fff';ctx.strokeRect(anchoredSolids[0].x,anchoredSolids[0].y,anchoredSolids[0].w,anchoredSolids[0].h);
-    ctx.fillStyle='#202020';ctx.fillRect(anchoredSolids[1].x,anchoredSolids[1].y,anchoredSolids[1].w,anchoredSolids[1].h);
-    ctx.strokeStyle='rgba(255,255,255,.8)';ctx.strokeRect(anchoredSolids[1].x,anchoredSolids[1].y,anchoredSolids[1].w,anchoredSolids[1].h);
+    for(const solid of anchoredSolids){
+      const isWall=solid.type==='wall';
+      ctx.fillStyle=isWall?'#202020':'#333';
+      ctx.fillRect(solid.x,solid.y,solid.w,solid.h);
+      ctx.strokeStyle='rgba(255,255,255,.82)';
+      ctx.lineWidth=1.5;
+      ctx.strokeRect(solid.x,solid.y,solid.w,solid.h);
+      if(solid.type==='floating anchored block'){
+        ctx.fillStyle='rgba(255,255,255,.12)';
+        ctx.fillRect(solid.x+3,solid.y+3,solid.w-6,3);
+      }
+    }
     for(const block of looseBlocks){
       ctx.save();
       if(block.angle){
@@ -1038,15 +1059,15 @@
 
   function frame(t){
     const dt=Math.min((t-last)/1000||0,1/30);last=t;
-    if(landscapeReady && !paused && !overlay.classList.contains('show')) { gameTime+=dt; update(dt,gameTime); }
-    if(landscapeReady) draw(); else drawBlackScreen();
+    if(!paused && !overlay.classList.contains('show')) { gameTime+=dt; update(dt,gameTime); }
+    draw();
     requestAnimationFrame(frame);
   }
   const keys={};
   const ballKeys={u:'bNW',i:'bN',o:'bNE',j:'bW',l:'bE',n:'bSW',k:'bS',m:'bSE'};
   window.addEventListener('keydown',e=>{
     const key=e.key.toLowerCase();
-    if(paused || !landscapeReady) return;
+    if(paused) return;
     if(['arrowleft','arrowright','arrowup','arrowdown',' '].includes(key)||ballKeys[key]) e.preventDefault();
     if(key==='arrowleft') moveLeft=true;
     if(key==='arrowright') moveRight=true;
@@ -1057,7 +1078,7 @@
   });
   window.addEventListener('keyup',e=>{
     const key=e.key.toLowerCase();
-    if(paused || !landscapeReady) return;
+    if(paused) return;
     if(key==='arrowleft') moveLeft=false;
     if(key==='arrowright') moveRight=false;
     if(key===' '||key==='arrowup') jumpHeld=false;
@@ -1077,7 +1098,6 @@
   document.addEventListener('gesturechange',e=>e.preventDefault(),{passive:false});
   document.addEventListener('gestureend',e=>e.preventDefault(),{passive:false});
   document.querySelectorAll('.control').forEach(el=>el.addEventListener('dblclick',e=>e.preventDefault()));
-  syncOrientation();
   reset();requestAnimationFrame(frame);
 })();
 
