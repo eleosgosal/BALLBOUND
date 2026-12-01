@@ -14,7 +14,12 @@
   button span { pointer-events:none; }
   .control:focus, .control:focus-visible { outline:none; }
   html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#000; color:white; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; touch-action:none; }
-  #stage { position:fixed; width:min(100vw,177.7778vh); height:min(100vh,56.25vw); left:50%; top:50%; transform:translate(-50%,-50%); overflow:hidden; background:#000; }
+  #stage { position:fixed; width:100vw; height:100dvh; left:50%; top:50%; transform:translate(-50%,-50%); overflow:hidden; background:#000; }
+  /* Keep the game in landscape layout. In portrait, rotate the complete game
+     surface so it uses the full physical screen instead of letterboxing. */
+  @media (orientation: portrait) {
+    #stage { width:100dvh; height:100vw; transform:translate(-50%,-50%) rotate(90deg); }
+  }
   #game { position:absolute; inset:0; width:100%; height:100%; display:block; background:#000; }
   #hud { position:absolute; inset:0; pointer-events:none; }
   #version { position:absolute; top:max(9px, env(safe-area-inset-top)); left:16px; color:rgba(255,255,255,.48); font-size:10px; font-weight:600; letter-spacing:.08em; font-variant-numeric:tabular-nums; }
@@ -87,7 +92,7 @@
 <div id="stage">
 <canvas id="game" aria-label="Platform game"></canvas>
 <div id="hud">
-  <div id="version" aria-label="Game version">v3</div>
+  <div id="version" aria-label="Game version">v4</div>
   <div id="health" role="status" aria-label="Player health">
     <span id="healthLabel">HP</span>
     <div id="healthTrack" role="progressbar" aria-label="Health" aria-valuemin="0" aria-valuemax="50" aria-valuenow="50"><div id="healthFill"></div></div>
@@ -165,14 +170,19 @@
     bW:[-1,0], bE:[1,0], bSW:[-Math.SQRT1_2,Math.SQRT1_2], bS:[0,1], bSE:[Math.SQRT1_2,Math.SQRT1_2]
   };
 
+  let viewW = W;
   function resize() {
-    const rect = canvas.getBoundingClientRect();
+    // clientWidth/clientHeight are the unrotated layout dimensions. A
+    // getBoundingClientRect() read would swap them after the portrait CSS
+    // rotation and incorrectly size the canvas.
+    const rect = {width:canvas.clientWidth, height:canvas.clientHeight};
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.max(1, Math.round(rect.width*dpr));
     canvas.height = Math.max(1, Math.round(rect.height*dpr));
-    scale = Math.min(rect.width/W, rect.height/H);
-    ox = (rect.width-W*scale)/2;
-    oy = (rect.height-H*scale)/2;
+    scale = rect.height/H;
+    viewW = rect.width/scale;
+    ox = 0;
+    oy = 0;
   }
   window.addEventListener('resize', resize);
   resize();
@@ -303,12 +313,33 @@
   const slopeAngle = -Math.atan2(slope.h,slope.w);
   const spikeTrap = {x:350,y:world.floorY-30,w:58,h:30};
   const looseBlocks = [
-    {x:485,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'light',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
-    {x:526,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'heavy',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
-    {x:567,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'light',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
-    {x:608,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'heavy',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false}
+    // The test blocks are deliberately spread across the course. Two begin
+    // on the incline so downhill sliding is visible immediately.
+    {x:250,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'light',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
+    {x:520,y:world.floorY-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'heavy',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
+    {x:680,y:groundYAt(697)-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'light',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false},
+    {x:770,y:groundYAt(787)-34,w:34,h:34,vx:0,vy:0,angle:0,weight:'heavy',playerRider:false,ballRider:false,ballOffsetX:0,justAttachedToBall:false}
   ];
   const initialLooseBlocks = looseBlocks.map(({x,y}) => ({x,y}));
+  const slopeDownhillDirection = Math.sign(Math.sin(slopeAngle)) || -1;
+
+  function blockRestingOnSlope(block) {
+    const centerX=block.x+block.w/2;
+    return onSlopeX(centerX) && Math.abs(block.y+block.h-groundYAt(centerX))<4.5 && Math.abs(block.vy)<8;
+  }
+
+  function anchoredWallBehindSlopeBlock(block) {
+    // The slope rises to the right in this map. A solid directly on the
+    // uphill/behind side braces a loose block and prevents it sliding away.
+    const gap=slopeDownhillDirection<0
+      ? solid=>solid.x-(block.x+block.w)
+      : solid=>block.x-(solid.x+solid.w);
+    return anchoredSolids.some(solid=>{
+      const sideGap=gap(solid);
+      const verticalOverlap=solid.y<block.y+block.h-1 && solid.y+solid.h>block.y+1;
+      return sideGap>=-1.5 && sideGap<=3.5 && verticalOverlap;
+    });
+  }
 
   function updateHealth() {
     const fraction = clamp(player.health/MAX_HEALTH,0,1);
@@ -415,7 +446,19 @@
     for (const other of looseBlocks) {
       if (other===block) continue;
       const otherTarget = plans.get(other) || other;
-      if (rectsOverlap(target,otherTarget)) {
+      const verticalOverlap=Math.min(target.y+target.h,otherTarget.y+otherTarget.h)-Math.max(target.y,otherTarget.y);
+      const horizontalGap=Math.max(0,otherTarget.x-(target.x+target.w),target.x-(otherTarget.x+otherTarget.w));
+      const bothOnSlope=onSlopeX(target.x+target.w/2) && onSlopeX(otherTarget.x+otherTarget.w/2);
+      const touchingAlongSlope=bothOnSlope && horizontalGap<=3.5 && verticalOverlap>2;
+      // Only recurse into an object in the direction of travel. Otherwise a
+      // touching pair can recursively try to push each other in a loop.
+      const horizontalAhead=Math.abs(dx)>.0001 && (dx>0
+        ? otherTarget.x>=block.x+block.w-3.5
+        : otherTarget.x+otherTarget.w<=block.x+3.5);
+      const verticalAhead=Math.abs(dy)>.0001 && (dy>0
+        ? otherTarget.y>=block.y+block.h-3.5
+        : otherTarget.y+otherTarget.h<=block.y+3.5);
+      if ((rectsOverlap(target,otherTarget) || touchingAlongSlope) && (horizontalAhead || verticalAhead)) {
         if (!planBlockChain(other,dx,dy,plans,visiting)) return false;
         const movedOther = plans.get(other);
         if (rectsOverlap(target,movedOther)) return false;
@@ -754,18 +797,52 @@
     const movedHorizontally=new Set();
     const playerHeadStack=new Set(getPlayerHeadStack());
     const ballRiderGroup=getBallRiderGroup();
-    for(const block of looseBlocks){
+    // Work from the uphill/highest block down the incline. If it meets a
+    // lower block, pushBlockChain moves the whole contacted chain together.
+    const updateOrder=[...looseBlocks].sort((a,b)=>b.x-a.x);
+    for(const block of updateOrder){
       if(playerHeadStack.has(block)) { block.vx=0; block.vy=0; continue; }
       if(ball && ballRiderGroup.has(block)) continue;
+
+      const wasOnSlope=blockRestingOnSlope(block);
       block.vy=Math.min(900,block.vy+GRAVITY*dt);
+      if(wasOnSlope){
+        if(anchoredWallBehindSlopeBlock(block)) {
+          block.vx=0;
+        } else {
+          const acceleration=GRAVITY*Math.abs(Math.sin(slopeAngle));
+          block.vx=clamp(block.vx+slopeDownhillDirection*acceleration*dt,-280,280);
+          const dx=block.vx*dt;
+          if(Math.abs(dx)>.0001){
+            const oldCenter=block.x+block.w/2;
+            const newCenter=oldCenter+dx;
+            const oldSurface=groundYAt(oldCenter);
+            const newSurface=onSlopeX(newCenter)?groundYAt(newCenter):world.floorY;
+            const dy=newSurface-oldSurface;
+            const before=looseBlocks.map(item=>[item,item.x,item.y]);
+            if(pushBlockChain(block,dx,dy,block.vx,dt?dy/dt:0,{pushPlayer:true})){
+              for(const [item,x,y] of before) {
+                if(Math.abs(item.x-x)>.0001||Math.abs(item.y-y)>.0001) movedHorizontally.add(item);
+              }
+              // The block has reached the flat bottom; let it settle there
+              // instead of carrying slope momentum indefinitely.
+              if(!onSlopeX(newCenter)) block.vx=0;
+            } else block.vx=0;
+          }
+        }
+      }
+
       if(!movedHorizontally.has(block)&&Math.abs(block.vx)>.1){
-        const before=looseBlocks.map(b=>[b,b.x,b.y]);
+        const before=looseBlocks.map(item=>[item,item.x,item.y]);
         const dx=block.vx*dt;
-        if(pushBlockChain(block,dx,0,0,0,{pushPlayer:true})){
-          for(const [item,x,y] of before) if(Math.abs(item.x-x)>.0001||Math.abs(item.y-y)>.0001) movedHorizontally.add(item);
+        if(pushBlockChain(block,dx,0,block.vx,0,{pushPlayer:true})){
+          for(const [item,x,y] of before) {
+            if(Math.abs(item.x-x)>.0001||Math.abs(item.y-y)>.0001) movedHorizontally.add(item);
+          }
         } else block.vx=0;
       }
-      block.vx*=Math.exp(-7*dt);
+      block.vx*=Math.exp((wasOnSlope?-0.7:-7)*dt);
+
       const oldBottom=block.y+block.h;
       const wasAbovePlayer=oldBottom<=player.y+1.5;
       const overlapsPlayerX=block.x+block.w>player.x && block.x<player.x+player.w;
@@ -792,7 +869,6 @@
         block.y=player.y-block.h;
         block.vy=0;
       }
-      const centerX=block.x+block.w/2;
     }
     updateLooseBlockAngles();
   }
@@ -880,6 +956,41 @@
     }
   }
 
+  function collideBallWithSlope(previousX,previousY) {
+    if(!ball) return false;
+    const length=Math.hypot(slope.w,slope.h);
+    const tx=slope.w/length, ty=-slope.h/length;
+    // This normal points out of the solid slope (towards the playable space).
+    const baseNX=-slope.h/length, baseNY=-slope.w/length;
+    const ax=slope.x, ay=slope.y+slope.h;
+    const project=(x,y)=>{
+      const along=(x-ax)*tx+(y-ay)*ty;
+      if(along<0 || along>length) return null;
+      const px=ax+tx*along, py=ay+ty*along;
+      const signed=(x-px)*baseNX+(y-py)*baseNY;
+      return {px,py,signed};
+    };
+    const current=project(ball.x,ball.y);
+    if(!current) return false;
+    const previous=project(previousX,previousY);
+    const side=current.signed>=0?1:-1;
+    const nx=baseNX*side, ny=baseNY*side;
+    const separation=Math.abs(current.signed);
+    const approaching=ball.vx*nx+ball.vy*ny<0;
+    const crossed=previous && Math.abs(previous.signed)>=ball.r-0.5 && separation<ball.r;
+    if(separation>=ball.r || (!approaching && !crossed)) return false;
+
+    ball.x=current.px+nx*(ball.r+.08);
+    ball.y=current.py+ny*(ball.r+.08);
+    const dot=ball.vx*nx+ball.vy*ny;
+    if(dot<0){
+      ball.vx-=2*dot*nx;
+      ball.vy-=2*dot*ny;
+    }
+    ball.rider=false;
+    return true;
+  }
+
   function reset() {
     player.x=150; player.y=world.floorY-player.h; player.vx=0; player.vy=0; player.airMomentumX=0;
     player.health=MAX_HEALTH; player.invuln=0; player.lastDamage=-Infinity; player.grounded=true; player.angle=0;
@@ -948,8 +1059,10 @@
       const speed=Math.hypot(ball.vx,ball.vy);
       if(speed>0){ball.vx=ball.vx/speed*BALL_SPEED;ball.vy=ball.vy/speed*BALL_SPEED;}
       ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;
-      const floorY=groundYAt(ball.x);
-      if(ball.y+ball.r>=floorY){ball.y=floorY-ball.r;ball.vy=-Math.abs(ball.vy);}
+      const bouncedFromSlope=collideBallWithSlope(oldX,oldY);
+      if(!bouncedFromSlope && (ball.x+ball.r<slope.x || ball.x-ball.r>slope.x+slope.w)){
+        if(ball.y+ball.r>=world.floorY){ball.y=world.floorY-ball.r;ball.vy=-Math.abs(ball.vy);ball.rider=false;}
+      }
       for(const solid of anchoredSolids){
         const nearestX=clamp(ball.x,solid.x,solid.x+solid.w),nearestY=clamp(ball.y,solid.y,solid.y+solid.h);
         const dx=ball.x-nearestX,dy=ball.y-nearestY;
@@ -995,15 +1108,15 @@
     }
     updatePlayerAngle();
     player.invuln=Math.max(0,.75-(now-player.lastDamage));
-    cameraX=Math.max(0,player.x-W*.36);
+    cameraX=Math.max(0,player.x-viewW*.36);
   }
 
   function draw() {
-    const rect=canvas.getBoundingClientRect();
+    const rect={width:canvas.clientWidth,height:canvas.clientHeight};
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,rect.width,rect.height);
     ctx.fillStyle='#000';ctx.fillRect(0,0,rect.width,rect.height);
     ctx.save();ctx.translate(ox,oy);ctx.scale(scale,scale);ctx.save();ctx.translate(-cameraX,0);
-    const markerStart=Math.floor((cameraX-120)/160)*160,markerEnd=cameraX+W+160;
+    const markerStart=Math.floor((cameraX-120)/160)*160,markerEnd=cameraX+viewW+160;
     for(let x=markerStart;x<markerEnd;x+=160){
       ctx.fillStyle='rgba(255,255,255,.10)';ctx.fillRect(x,0,1,world.floorY);
       ctx.fillStyle='rgba(255,255,255,.20)';ctx.fillRect(x-2,world.floorY-7,5,7);
